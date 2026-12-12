@@ -74,6 +74,23 @@ final class ActorRetirementLedgerV1 {
         synchronized (this) { require(ticket,Stage.ALLOCATING).stage=Stage.IO; }
         return admitted;
     }
+    // Coherent diagnostic view, not retirement authority. Live handlers
+    // may launch descendants after close, so positive debt is not monotone.
+    record RetirementDebt(int capacity,int free,int handlers,int allocating,int io,
+        int cancel_requested,int callbacks,long used_bytes,boolean closing,boolean retired) {
+        boolean can_retire(){return closing&&free==capacity&&used_bytes==0;}
+    }
+    synchronized RetirementDebt retirement_debt(){
+        int h=0,a=0,i=0,c=0,q=0;
+        for(var entry:live.values())switch(entry.stage){
+            case HANDLER -> h++;
+            case ALLOCATING -> a++;
+            case IO -> i++;
+            case IO_CANCEL_REQUESTED -> c++;
+            case CALLBACK -> q++;
+        }
+        return new RetirementDebt(limit,limit-live.size(),h,a,i,c,q,used_bytes,closing,retired);
+    }
     synchronized IoBudget io_budget() { return new IoBudget(byte_limit,used_bytes,byte_limit-used_bytes); }
     private Entry require_io(Ticket t) {
         var entry = live.get(t);

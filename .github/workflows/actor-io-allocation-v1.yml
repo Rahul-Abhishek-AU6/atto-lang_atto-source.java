@@ -26,6 +26,9 @@ jobs:
           persist-credentials: false
       - run: |
           set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
           mkdir -p "$RUNNER_TEMP/worker"
           javac -d "$RUNNER_TEMP/worker" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java src/main/java/dev/oreslang/runtime/ActorIoExecutionV1.java tests/ActorRetirementLedgerV1Smoke.java tests/ActorRetirementCancelV1Smoke.java tests/ActorIoExecutionV1Smoke.java tests/ActorIoSubmissionV1Smoke.java tests/ActorIoBudgetV1Smoke.java tests/ActorIoAllocationV1Smoke.java tests/ActorRetirementDebtV1Smoke.java
           for t in ActorRetirementLedgerV1Smoke ActorRetirementCancelV1Smoke ActorIoExecutionV1Smoke ActorIoSubmissionV1Smoke ActorIoBudgetV1Smoke ActorIoAllocationV1Smoke ActorRetirementDebtV1Smoke; do

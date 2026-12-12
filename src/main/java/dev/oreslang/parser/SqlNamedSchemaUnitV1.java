@@ -25,10 +25,23 @@ public final class SqlNamedSchemaUnitV1 {
         byte[] bytes=source.clone();String text;
         try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
         catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
+        return exportFrom(destination,pkg,path,bytes,text,0,schemas);
+    }
+    /** Complete restricted source unit with local schema declarations. */
+    public static List<SqlCheckedStringExportV1.Checked> exportDeclared(Path destination,String pkg,String path,byte[] source)throws IOException {
+        if(source==null || source.length>65536)throw new IllegalArgumentException("source budget");
+        byte[] bytes=source.clone();String text;
+        try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
+        catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
+        var prefix=SqlSchemaDeclarationsV1.parse(text);
+        return exportFrom(destination,pkg,path,bytes,text,prefix.next(),prefix.schemas());
+    }
+    private static List<SqlCheckedStringExportV1.Checked> exportFrom(Path destination,String pkg,String path,byte[] bytes,String text,int startOffset,
+            Map<String,List<SqlQueryCheckerV1.Table>> schemas)throws IOException {
         var identity=new SqlSourceCensusV1.Source(pkg,path,bytes);
         var census=new ArrayList<SqlNamedSchemaExportV1.Literal>();
         var header=HEADER.matcher(text);
-        int cursor=0,offset=0;
+        int cursor=startOffset,offset=text.substring(0,startOffset).getBytes(StandardCharsets.UTF_8).length;
         while(cursor<text.length()) {
             while(cursor<text.length() && space(text.charAt(cursor))){cursor++;offset++;}
             if(cursor==text.length())break;

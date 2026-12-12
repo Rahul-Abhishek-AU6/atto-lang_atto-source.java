@@ -35,12 +35,19 @@ public final class CheckedStringPublishedGateWitness {
                     if(extra)Files.writeString(root.resolve("extra"),"");
                     require(CheckedStringBundleV1.matchesDescribed(root,census)==(valid&&!extra));
                     require(CheckedStringObligationV2.complete(census,ctx,receipts));
+                    require(CheckedStringObligationV2.completePublished(root,census,ctx,receipts)==(valid&&!extra));
+                    require(!CheckedStringObligationV2.completePublished(root,census,ctx,List.of(receipts.getFirst(),receipts.getFirst())));
+                    require(!CheckedStringObligationV2.completePublished(root,census,new Context(d('6'),d('7'),d('9'),Level.PREPARE),receipts));
                     count++;if(extra)Files.delete(root.resolve("extra"));
                 }
             }
             try(var files=Files.list(root)){for(Path p:files.toList())Files.delete(p);}
             for(var e:expected.entrySet())Files.write(root.resolve(e.getKey()),e.getValue());
             require(CheckedStringBundleV1.matchesDescribed(root,census.reversed()));
+            require(CheckedStringObligationV2.completePublished(root,census.reversed(),ctx,receipts));
+            require(!CheckedStringObligationV2.completePublished(root,List.of(item('0',(byte)9),census.getLast()),ctx,receipts));
+            require(!CheckedStringObligationV2.completePublished(root,List.of(census.getFirst(),census.getFirst()),ctx,receipts));
+            require(!CheckedStringObligationV2.completePublished(root,null,ctx,receipts));
             require(!CheckedStringBundleV1.matchesDescribed(root,census.subList(0,1)));
             Path side=root.resolve(d('0')+".metadata");Files.delete(side);Files.createSymbolicLink(side,Path.of("/dev/null"));
             require(!CheckedStringBundleV1.matchesDescribed(root,census));

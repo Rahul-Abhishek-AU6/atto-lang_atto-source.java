@@ -214,13 +214,15 @@ public final class SqlQueryCheckerV1 {
             return t;
         }
 
-        private void bindTable() {
+        private void bindTable() { bindTable(false); }
+
+        private void bindTable(boolean mutation) {
             String name = ident();
             Table t = table(name);
             emit(name);
             String alias = name;
             if (isKw("AS")) { kw("AS"); alias = ident(); emit(alias); }
-            else if (peek().type() == T.IDENT) { alias = ident(); emit(alias); }
+            else if (peek().type() == T.IDENT) { alias = ident(); if (mutation) emit("AS"); emit(alias); }
             if (scope.put(alias, t) != null) throw err("E_SQL_SYNTAX", "duplicate table alias '" + alias + "'");
         }
 
@@ -510,11 +512,16 @@ public final class SqlQueryCheckerV1 {
 
         private CheckedQuery update() {
             kw("UPDATE");
-            bindTable();
+            bindTable(true);
             kw("SET");
             java.util.HashSet<String> assigned = new java.util.HashSet<>();
             while (true) {
-                Column c = columnRef();
+                // SQL UPDATE targets are unqualified column names in both
+                // SQLite and PostgreSQL, even when a table alias is present.
+                String target = ident();
+                Column c = scope.values().iterator().next().column(target);
+                if (c == null) throw err("E_SQL_UNKNOWN_COLUMN", "unknown update target '" + target + "'");
+                emit(target);
                 if (!assigned.add(c.name())) throw err("E_SQL_SYNTAX", "column assigned twice");
                 sym("=");
                 value(c.type(), c.nullable(), "column " + c.name());
@@ -527,7 +534,7 @@ public final class SqlQueryCheckerV1 {
 
         private CheckedQuery delete() {
             kw("DELETE"); kw("FROM");
-            bindTable();
+            bindTable(true);
             requireWhere("DELETE");
             return new CheckedQuery(sql.toString(), List.copyOf(params), List.of(), true);
         }

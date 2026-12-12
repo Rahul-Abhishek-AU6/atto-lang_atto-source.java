@@ -1,0 +1,34 @@
+name: Production actor route ledger host race probe
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorRollingGenerationRoute.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorRollingGenerationRouteRaceProbe.java'
+      - '.github/workflows/actor-route-ledger-race.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual production route ledger and run five rounds (HOST_ONLY)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          java -version
+          javac -d "$RUNNER_TEMP/route-classes" src/main/java/dev/oreslang/runtime/ActorRollingGenerationRoute.java src/test/java/dev/oreslang/runtime/ActorRollingGenerationRouteRaceProbe.java
+          for round in 1 2 3 4 5; do
+            result="$(timeout 30s java -cp "$RUNNER_TEMP/route-classes" dev.oreslang.runtime.ActorRollingGenerationRouteRaceProbe)"
+            printf '%s\n' "$result"
+            test "$result" = 'ROUTE_LEDGER_HOST_PASS rounds=64 publications=256 admissions=4096'
+          done

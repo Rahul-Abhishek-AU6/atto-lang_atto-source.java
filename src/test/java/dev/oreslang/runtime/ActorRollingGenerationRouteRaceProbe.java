@@ -83,6 +83,10 @@ public final class ActorRollingGenerationRouteRaceProbe {
                     denied(() -> route.acknowledgePhysicallyRetired(epoch), IllegalStateException.class);
                 }
             }
+            for (long invalid : new long[]{Long.MIN_VALUE, -1, 0, rounds + 2L, (1L << 32) + 1L, Long.MAX_VALUE}) {
+                check(route.drainingTarget(invalid) == null, "invalid epoch aliases target");
+                check(!route.admissionsDrained(invalid), "invalid epoch aliases drain");
+            }
             var before = route.snapshot();
             denied(() -> route.preflightPublication(rounds + 1), IllegalStateException.class);
             denied(() -> route.publishReady(rounds + 1, new Target(rounds + 2, -1)), IllegalStateException.class);

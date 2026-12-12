@@ -46,6 +46,7 @@ jobs:
               "mixed-generation": ("return generation.target;", "return active.target;", ("mixed or losing route identity", "retained admission lost")),
               "double-release": ("if (released) return;", "if (false) return;", ("generation admission pin underflow",)),
               "premature-drain": ("g.phase == Phase.DRAINING && g.liveAdmissions == 0", "g.phase == Phase.DRAINING", ("retained admission lost",)),
+              "narrow-epoch": ("if (epoch <= 0 || epoch > generations.size()) return null;", "if ((int) epoch <= 0 || (int) epoch > generations.size()) return null;", ("invalid epoch aliases target",)),
           }
           for name, (old, new, expected) in mutants.items():
               if old not in source:

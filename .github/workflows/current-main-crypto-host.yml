@@ -6,6 +6,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/CryptoPrimitives.java'
       - 'src/main/java/dev/oreslang/runtime/HkdfSha256.java'
       - 'src/test/standalone/dev/oreslang/runtime/AeadLifecycleHarness.java'
+      - 'src/test/standalone/dev/oreslang/runtime/HkdfLengthHarness.java'
       - 'tests/crypto-host-v1.sh'
       - '.github/workflows/current-main-crypto-host.yml'
   push:
@@ -38,5 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/atto-aead"
           javac --release 21 -d "$RUNNER_TEMP/atto-aead" src/main/java/dev/oreslang/runtime/AeadPrimitives.java src/test/standalone/dev/oreslang/runtime/AeadLifecycleHarness.java
           java -cp "$RUNNER_TEMP/atto-aead" dev.oreslang.runtime.AeadLifecycleHarness
+          javac --release 21 -d "$RUNNER_TEMP/atto-aead" src/main/java/dev/oreslang/runtime/HkdfSha256.java src/test/standalone/dev/oreslang/runtime/HkdfLengthHarness.java
+          java -Xmx256m -cp "$RUNNER_TEMP/atto-aead" dev.oreslang.runtime.HkdfLengthHarness
           echo EVIDENCE_SCOPE=HOST_ONLY
           echo GUEST_CONFORMANCE=NOT_EXECUTED

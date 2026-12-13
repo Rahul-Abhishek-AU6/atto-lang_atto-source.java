@@ -38,7 +38,7 @@ public final class MetadataLeftRightProbe {
         }
         Publish publish(Snapshot expected,java.util.List<Entry> table){
             if(expected==null||expected.owner!=identity)return Publish.FOREIGN;
-            if(table==null||table.size()>4)return Publish.INVALID;
+            if(table==null||table.size()!=4)return Publish.INVALID;
             java.util.List<Entry> copy;
             try{copy=java.util.List.copyOf(table);}catch(NullPointerException ex){return Publish.INVALID;}
             if(!valid(copy))return Publish.INVALID;
@@ -67,12 +67,12 @@ public final class MetadataLeftRightProbe {
     }
     static void check(boolean b){if(!b)throw new AssertionError();}
     public static void main(String[] args)throws Exception{
-        var empty=java.util.List.<Entry>of();
+        var zero=new Entry(0,0);var empty=java.util.List.of(zero,zero,zero,zero);
         var initial=java.util.List.of(new Entry(1,0),new Entry(2,~0L),new Entry(3,0),new Entry(4,~0L));
         Store a=new Store(0,empty),b=new Store(0,empty);Snapshot t=a.read(0);
         check(b.publish(t,initial)==Publish.FOREIGN);
-        for(var bad:java.util.List.of(java.util.List.of(new Entry(1,2),new Entry(1,3)),java.util.List.of(new Entry(2,1),new Entry(1,1)),java.util.List.of(new Entry(0,1)),java.util.List.of(new Entry(1,1),new Entry(2,2),new Entry(3,3),new Entry(4,4),new Entry(5,5)))){
-            check(a.publish(t,bad)==Publish.INVALID&&a.read(0).table().isEmpty());
+        for(var bad:java.util.List.of(java.util.List.of(new Entry(1,2),new Entry(1,3),zero,zero),java.util.List.of(new Entry(2,1),new Entry(1,1),zero,zero),java.util.List.of(new Entry(0,1),zero,zero,zero),java.util.List.of(zero,new Entry(1,1),zero,zero),java.util.List.of(zero),java.util.List.of(new Entry(1,1),new Entry(2,2),new Entry(3,3),new Entry(4,4),new Entry(5,5)))){
+            check(a.publish(t,bad)==Publish.INVALID&&a.read(0).table().equals(empty));
         }
         // Keys are uint64 identities, matching the native/.NET probe.
         // Zero remains reserved; signed Java ordering must not reject high keys.
@@ -89,6 +89,8 @@ public final class MetadataLeftRightProbe {
         check(a.publish(fresh,empty)==Publish.REPAIR_PENDING);
         check(a.step()==Step.REPAIRED&&a.publish(fresh,empty)==Publish.PUBLISHED);
         check(a.step()==Step.REPAIRED&&a.publish(t,initial)==Publish.STALE);
+        var unsigned=java.util.List.of(new Entry(1,1),new Entry(Long.MIN_VALUE,2),new Entry(-1L,3),zero);
+        Store unsignedStore=new Store(0,empty);check(unsignedStore.publish(unsignedStore.read(0),unsigned)==Publish.PUBLISHED&&unsignedStore.read(0).table().equals(unsigned));
         Store edge=new Store(-1L,empty);check(edge.publish(edge.read(0),initial)==Publish.EXHAUSTED);
         Store counter=new Store(0,initial);ExecutorService pool=Executors.newFixedThreadPool(2);
         try{

@@ -9,6 +9,7 @@ tmpdir=$(mktemp -d)
 guest=$(mktemp --suffix=.atto examples/replay-failure-XXXXXX)
 trap 'rm -f -- "$guest"; rm -rf -- "$tmpdir"' EXIT
 python3 scripts/deterministic-failure-witness.py --self-test
+python3 scripts/guest-failure-receipt.py --self-test
 # Positive control: the original 80-receipt guest must succeed first.
 timeout 900 bash scripts/run-replay-contract-smoke.sh
 python3 - "$source_path" "$guest" <<'PY'
@@ -42,4 +43,6 @@ for attempt in 1 2; do
   python3 scripts/deterministic-failure-witness.py "$tmpdir/$attempt.out" "$tmpdir/$attempt.err" "$tmpdir/$attempt.witness"
 done
 cmp "$tmpdir/1.witness" "$tmpdir/2.witness"
+python3 scripts/guest-failure-receipt.py "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')" \
+  "$guest" stdlib/replay_stream.atto "$tmpdir/1.witness" "$tmpdir/2.witness"
 printf '%s\n' 'GUEST_FAILURE_REPRODUCED (2/2, JVM launcher; not scheduler replay)'

@@ -55,6 +55,8 @@ public final class ArchitectureMetadataTokenTest {
                 "define arch X as component A: T; component B: T; require A reaches B only_through A; end",
                 "define topic X as payload: int; end define deployment Y as architecture: X; end",
                 "define actor X as end","define arch X as component A: T end")) reject(s);
+        for (String word : List.of("abstract","actor","arr","as","async","await","block","break","catch","cb","class","conforms","const","continue","contract","cpu","def","default","defer","define","do","done","elif","else","elseif","end","eq","export","extends","false","fi","finally","fnc","for","from","generator","gpu","guard","if","ifnot","impl","implements","import","interface","is","isoactor","let","loop","match","matches","module","mut","namespace","nb","neq","new","nlex","null","obj","of","over","panic","private","pub","quantum","raise","readch","recover","return","routine","rt","select","self","shared","spawn","static","stop","struct","super","susp","suspends","switch","then","throw","trait","trap","true","try","type","typeof","types","unless","unsafe","untrusted","val","void","while","writech","yield")) reject("define arch " + word + " as end");
+        check(parse("define arch Class as end").contains("\"name\":\"Class\""));
         System.out.println("Architecture token assertions passed: " + count);
     }
 }

@@ -6,9 +6,13 @@ public final class MetadataLeftRightProbe {
     private record Entry(long key,long value) {}
     private record Cell(long revision,java.util.List<Entry> table) {}
     private static boolean valid(java.util.List<Entry> table){
-        if(table.size()>4)return false;
-        long prev=0;
-        for(Entry e:table){if(Long.compareUnsigned(e.key(),prev)<=0)return false;prev=e.key();}
+        if(table.size()!=4)return false;
+        long prev=0;boolean ended=false;
+        for(Entry e:table){
+            if(e.key()==0){if(e.value()!=0)return false;ended=true;}
+            else if(ended||Long.compareUnsigned(e.key(),prev)<=0)return false;
+            else prev=e.key();
+        }
         return true;
     }
     static final class Snapshot {
@@ -76,12 +80,12 @@ public final class MetadataLeftRightProbe {
         }
         // Keys are uint64 identities, matching the native/.NET probe.
         // Zero remains reserved; signed Java ordering must not reject high keys.
-        var high=java.util.List.of(new Entry(1,0),new Entry(Long.MIN_VALUE,7),new Entry(-1L,9));
+        var high=java.util.List.of(new Entry(1,0),new Entry(Long.MIN_VALUE,7),new Entry(-1L,9),zero);
         Store highKeys=new Store(0,empty);
         check(highKeys.publish(highKeys.read(0),high)==Publish.PUBLISHED);
         check(highKeys.read(0).table().equals(high));
         check(highKeys.step()==Step.REPAIRED);
-        check(highKeys.publish(highKeys.read(0),java.util.List.of(new Entry(-1L,9),new Entry(Long.MIN_VALUE,7)))==Publish.INVALID);
+        check(highKeys.publish(highKeys.read(0),java.util.List.of(new Entry(-1L,9),new Entry(Long.MIN_VALUE,7),zero,zero))==Publish.INVALID);
         var mutable=new java.util.ArrayList<>(initial);
         check(a.publish(t,mutable)==Publish.PUBLISHED);mutable.clear();
         Snapshot fresh=a.read(0);check(fresh.table().equals(initial));

@@ -22,7 +22,9 @@ final class ActorPhysicalRetirementRegistryTest {
             Pipe second = Pipe.open();
             try (var f = first.source(); var fs = first.sink();
                  var s = second.source(); var ss = second.sink()) {
-                a.stop();
+                var timeout = assertThrows(IllegalStateException.class, a::stop);
+                assertTrue(timeout.getMessage().contains("did not finalize within the stop deadline"));
+                assertFalse(a.isAlive());
                 assertFalse(a.awaitTermination(0, TimeUnit.NANOSECONDS));
                 assertFalse(a.tryClaimCleanRetirement(a.address()));
                 assertThrows(RuntimeException.class, () -> runtime.registerHostPhysicalResource(

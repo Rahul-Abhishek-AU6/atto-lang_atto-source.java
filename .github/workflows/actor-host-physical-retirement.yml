@@ -6,6 +6,10 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorPhysicalRetirementRegistry.java'
       - 'src/test/java/dev/oreslang/runtime/ActorPhysicalRetirementRegistryTest.java'
       - 'src/test/java/dev/oreslang/runtime/ActorCleanRetirementClaimTest.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorPhysicalChannelLease.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorPhysicalChannelLeaseTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorPhysicalRetirementDifferentialTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorPhysicalRetirementDifferentialSmoke.java'
       - '.github/workflows/actor-host-physical-retirement.yml'
   workflow_dispatch:
 permissions:
@@ -27,8 +31,8 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_25_X64:?JDK 25 required}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=ActorPhysicalRetirementRegistryTest,ActorCleanRetirementClaimTest -DfailIfNoTests=true test
-          for pair in ActorPhysicalRetirementRegistryTest:3 ActorCleanRetirementClaimTest:5; do
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=ActorPhysicalChannelLeaseTest,ActorPhysicalRetirementDifferentialTest,ActorPhysicalRetirementRegistryTest,ActorCleanRetirementClaimTest -DfailIfNoTests=true test
+          for pair in ActorPhysicalChannelLeaseTest:2 ActorPhysicalRetirementDifferentialTest:1 ActorPhysicalRetirementRegistryTest:3 ActorCleanRetirementClaimTest:5; do
             name="${pair%:*}"; count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.runtime.$name.xml"
             test -s "$report"

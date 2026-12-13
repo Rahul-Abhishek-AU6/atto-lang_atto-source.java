@@ -13,6 +13,8 @@ final class ActorPooledIoV1 {
         private final int[] free;
         private int available;
         private boolean closed;
+        private ActorRetirementLedgerV1 retirementLedger;
+        private boolean mixedLedgers;
         Pool(int slots,int extent){
             if(slots<1||slots>4096||extent<1)throw new IllegalArgumentException("pool bounds");
             this.extent=extent;storage=new byte[slots][extent];free=new int[slots];available=slots;
@@ -37,9 +39,16 @@ final class ActorPooledIoV1 {
             if(!closed||available!=free.length)return false;
             storage=null;return true;
         }
-        // Trusted caller supplies the associated ledger and other retirement fences.
+        // A successful lease admission establishes identity, not the caller's assertion.
+        // The held slot prevents release_storage from racing this association.
+        private synchronized void associate(ActorRetirementLedgerV1 ledger){
+            if(mixedLedgers)return;
+            if(retirementLedger==null)retirementLedger=ledger;
+            else if(retirementLedger!=ledger){mixedLedgers=true;retirementLedger=null;}
+        }
+        // Still requires all other scheduler/physical fences; not global retirement authority.
         boolean try_retire_after_storage_release(ActorRetirementLedgerV1 ledger){
-            synchronized(this){if(storage!=null)return false;}
+            synchronized(this){if(storage!=null||mixedLedgers||retirementLedger==null||retirementLedger!=ledger)return false;}
             return ledger.try_retire();
         }
         synchronized int available(){return available;}
@@ -66,6 +75,7 @@ final class ActorPooledIoV1 {
         this.pool=pool;this.ledger=ledger;slot=pool.acquire();
         try{ticket=ledger.launch_io(handler,pool.storage[slot].length);}
         catch(RuntimeException failure){pool.release(slot);throw failure;}
+        pool.associate(ledger);
         // Fatal Errors fail closed; they must not create a false settlement.
     }
     boolean request_cancel(){return ledger.request_cancel(ticket);}

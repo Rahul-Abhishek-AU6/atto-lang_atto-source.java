@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/AsyncNativeIo.java'
+      - 'src/main/java/dev/oreslang/runtime/OresContext.java'
+      - 'src/test/java/dev/oreslang/runtime/AsyncNativePhysicalReceiptTest.java'
+      - 'src/test/java/dev/oreslang/runtime/AsyncNativeIoTest.java'
       - 'src/main/java/dev/oreslang/runtime/ActorPhysicalRetirementRegistry.java'
       - 'src/test/java/dev/oreslang/runtime/ActorPhysicalRetirementRegistryTest.java'
       - 'src/test/java/dev/oreslang/runtime/ActorCleanRetirementClaimTest.java'
@@ -31,8 +35,8 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_25_X64:?JDK 25 required}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=ActorPhysicalChannelLeaseTest,ActorPhysicalRetirementDifferentialTest,ActorPhysicalRetirementRegistryTest,ActorCleanRetirementClaimTest -DfailIfNoTests=true test
-          for pair in ActorPhysicalChannelLeaseTest:2 ActorPhysicalRetirementDifferentialTest:1 ActorPhysicalRetirementRegistryTest:3 ActorCleanRetirementClaimTest:5; do
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=AsyncNativeIoTest,AsyncNativePhysicalReceiptTest,ActorPhysicalChannelLeaseTest,ActorPhysicalRetirementDifferentialTest,ActorPhysicalRetirementRegistryTest,ActorCleanRetirementClaimTest -DfailIfNoTests=true test
+          for pair in AsyncNativePhysicalReceiptTest:2 ActorPhysicalChannelLeaseTest:2 ActorPhysicalRetirementDifferentialTest:1 ActorPhysicalRetirementRegistryTest:3 ActorCleanRetirementClaimTest:5; do
             name="${pair%:*}"; count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.runtime.$name.xml"
             test -s "$report"

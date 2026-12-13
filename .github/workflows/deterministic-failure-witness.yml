@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/run-deterministic-failure-witness.sh'
       - 'scripts/deterministic-failure-witness.py'
+      - 'scripts/guest-failure-receipt.py'
       - '.github/workflows/deterministic-failure-witness.yml'
       - 'examples/native-replay-stream-contract.atto'
       - 'stdlib/replay_stream.atto'

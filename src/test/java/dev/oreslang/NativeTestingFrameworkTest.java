@@ -62,6 +62,51 @@ final class NativeTestingFrameworkTest {
                 "a completed test case may not emit another machine event");
     }
 
+    @Test
+    void linkedNamedCallbackReturnsDeclaredOutcome(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+        // Keep this fixture independent of suite iteration, filters, RNG and receipts:
+        // a named first-class callback calls an imported producer, then the
+        // provider consumes the callback result through its declared Fnc type.
+        java.nio.file.Files.writeString(directory.resolve("callback-library.ores"), """
+                define module callback_library as
+                  pub define class Outcome as
+                    pub val bool passed;
+                  end
+                  pub fnc produce(): Outcome { return new Outcome(true); }
+                  pub fnc check(() => Outcome callback): bool {
+                    val Outcome outcome = callback();
+                    return outcome.passed;
+                  }
+                end
+                """);
+        Path direct = directory.resolve("direct.ores");
+        java.nio.file.Files.writeString(direct, """
+                import class Outcome from './callback-library';
+                import fnc produce from './callback-library';
+                pub routine main(): void {
+                  val Outcome outcome = produce();
+                  if outcome.passed; do
+                    stdio.stdout.write("DIRECT_OK");
+                  fi
+                  return;
+                }
+                """);
+        assertEquals("DIRECT_OK", run(direct));
+        Path indirect = directory.resolve("indirect.ores");
+        java.nio.file.Files.writeString(indirect, """
+                import class Outcome from './callback-library';
+                import fnc produce, check from './callback-library';
+                fnc named_callback(): Outcome { return produce(); }
+                pub routine main(): void {
+                  if check(named_callback); do
+                    stdio.stdout.write("CALLBACK_OK");
+                  fi
+                  return;
+                }
+                """);
+        assertEquals("CALLBACK_OK", run(indirect));
+    }
+
     private static String run(Path entry) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         LinkedProgramRunner.run(

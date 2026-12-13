@@ -2037,6 +2037,43 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Runtime-only ordinary data-I/O admission. Capture the physical ActorCell
+     * before publishing work, never recover authority from a numeric ID.
+     * Already STOPPED cleanup turns retain the existing native-loan gate;
+     * this initial profile does not introduce new post-STOP receipt admission.
+     * The returned settlement closure belongs to the native operation only.
+     */
+    java.util.function.Consumer<Throwable> enrollCurrentNativePhysicalOperation() {
+        requireCallerRuntimeAffinity("enroll native physical data operation");
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || currentActorRuntime() != this
+                || !currentThreadOwnsActorExecutionLease()) {
+            throw new IllegalStateException("native data receipt requires the actor carrier");
+        }
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get()) return null;
+            if (closed.get() || cell.finalized || actors.get(cell.ref.id()) != cell)
+                throw terminated(cell.ref);
+            if (cell.physicalResources == null)
+                cell.physicalResources = new ActorPhysicalRetirementRegistry(
+                        ActorPhysicalRetirementRegistry.MAX_PENDING);
+            var receipt = cell.physicalResources.register(ActorPhysicalRetirementRegistry.Kind.NATIVE_IO);
+            return failure -> {
+                synchronized (cell.lifecycleLock) {
+                    // The exact cell and receipt are captured at admission.
+                    if (cell.finalized || actors.get(cell.ref.id()) != cell)
+                        throw new IllegalStateException("native receipt after actor retirement");
+                    boolean settled = cell.physicalResources.settle(receipt, failure);
+                    if (failure == null && !settled)
+                        throw new IllegalStateException("native physical receipt not accepted");
+                    if (cell.stopped.get()) cell.finalizeStopLocked();
+                    cell.lifecycleLock.notifyAll();
+                }
+            };
+        }
+    }
+
     /** Wake an already-stopping actor when its final native loan retires. */
     void onNativeIoLoanRetired(ActorId id) {
         ActorCell<?> cell = actors.get(Objects.requireNonNull(id));

@@ -7,6 +7,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/TelemetryLossCounter.java'
       - 'src/test/java/dev/oreslang/runtime/TelemetryLossCounterSmoke.java'
       - '.github/workflows/telemetry-loss-host.yml'
+      - 'formal/telemetry-loss-cas-model.mjs'
 permissions:
   contents: read
 jobs:
@@ -21,3 +22,4 @@ jobs:
           javac -Xlint:all -Werror -d /tmp/loss src/main/java/dev/oreslang/runtime/TelemetryLossCounter.java src/test/java/dev/oreslang/runtime/TelemetryLossCounterSmoke.java
           java -cp /tmp/loss dev.oreslang.runtime.TelemetryLossCounterSmoke
           java -Xint -cp /tmp/loss dev.oreslang.runtime.TelemetryLossCounterSmoke
+      - run: node formal/telemetry-loss-cas-model.mjs

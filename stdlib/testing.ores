@@ -5,9 +5,6 @@ define module testing as
 // Compiler/runtime hosts execute ordinary Oreslang; test definitions,
 // assertions, filtering, reporting, and failure policy live here.
 
-define pub type alias TestBody as () => TestOutcome;
-define pub type alias IntProperty as (int) => TestOutcome;
-
 pub define class TestOutcome as
   pub val bool passed;
   pub val String message;
@@ -15,7 +12,7 @@ end
 
 pub define class TestCase as
   pub val String name;
-  pub val TestBody body;
+  pub val () => TestOutcome body;
   pub val bool skipped;
   pub val String skip_reason;
 end
@@ -253,7 +250,7 @@ pub fnc require_success(borrow RunSummary summary): void {
 pub fnc check_int_cases(
   String property_name,
   List<int> cases,
-  IntProperty property
+  (int) => TestOutcome property
 ): TestOutcome {
   for const value of cases do
     let TestOutcome outcome = property(value);
@@ -277,7 +274,7 @@ pub fnc check_fuzz_int_cases(
   String property_name,
   int seed,
   int samples,
-  IntProperty property
+  (int) => TestOutcome property
 ): TestOutcome {
   if samples < 1 || samples > 4096; do
     return fail("fuzz samples must be between 1 and 4096");

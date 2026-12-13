@@ -181,12 +181,19 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
   let String suite_name = suite.name;
-  let List<TestCase> tests = suite.tests;
   let String only = options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;
 
-  for const test_case of tests do
+  // The suite remains the owner of its non-Copy test collection. Each
+  // case is a lexical read loan, never an owned projection of the suite.
+  let int case_index = 0;
+  loop {
+    if case_index >= suite.tests.size {
+      break;
+    } fi
+    val borrow TestCase test_case = rt borrow suite.tests[case_index];
+    case_index = case_index + 1;
     let String full_name = suite_name + "/" + test_case.name;
 
     if !selected(full_name, only); do
@@ -223,7 +230,7 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
         return early;
       fi
     fi
-  done
+  }
 
   let RunSummary summary = new RunSummary(
     total,

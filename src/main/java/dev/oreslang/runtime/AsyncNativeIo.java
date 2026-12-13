@@ -506,20 +506,28 @@ public final class AsyncNativeIo implements AutoCloseable {
             // capacity + CONTROL_CAPACITY such notifications can be admitted.
             try {
                 Thread.ofVirtual().name("ores-native-io-discard-").start(() -> {
+                    // This detached notification is still an owner of the
+                    // queued operation until its subscribers and receipt drain.
+                    // It must not synchronously wait for its own removal.
+                    executingWorker.set(true);
                     try {
-                        completion.failFromRuntime(failure);
-                    } catch (RuntimeException | Error notificationFailure) {
-                        recordIncomplete(notificationFailure);
-                    } finally {
-                        ActorRuntime.ActorId retireActor;
-                        synchronized (AsyncNativeIo.this) {
-                            owner.remove(this);
-                            retireActor = decrementActorOperationLocked(admittedActor);
-                            retireDeferredUnregisterLocked();
-                            AsyncNativeIo.this.notifyAll();
+                        try {
+                            completion.failFromRuntime(failure);
+                        } catch (RuntimeException | Error notificationFailure) {
+                            recordIncomplete(notificationFailure);
+                        } finally {
+                            ActorRuntime.ActorId retireActor;
+                            synchronized (AsyncNativeIo.this) {
+                                owner.remove(this);
+                                retireActor = decrementActorOperationLocked(admittedActor);
+                                retireDeferredUnregisterLocked();
+                                AsyncNativeIo.this.notifyAll();
+                            }
+                            notifyActorRetirement(retireActor);
+                            finishActorReceipt(physicalReceipt);
                         }
-                        notifyActorRetirement(retireActor);
-                        finishActorReceipt(physicalReceipt);
+                    } finally {
+                        executingWorker.remove();
                     }
                 });
             } catch (RuntimeException | Error startFailure) {

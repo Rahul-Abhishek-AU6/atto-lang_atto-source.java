@@ -867,6 +867,39 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void discardedSubscriberCannotJoinItsOwnNotification() throws Exception {
+        var io = new AsyncNativeIo(2, 1, 1);
+        var started = new CountDownLatch(1);
+        var result = new CompletableFuture<Throwable>();
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            io.register(closed::incrementAndGet);
+            var running = io.submit("held-for-discard", () -> {
+                started.countDown();
+                new CountDownLatch(1).await();
+                return 1;
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            var queued = io.submit("discarded", () -> {
+                throw new AssertionError("queued work executed");
+            });
+            queued.whenCompleteRuntime((value, failure) -> {
+                try { io.close(); result.complete(null); }
+                catch (Throwable problem) { result.complete(problem); }
+            });
+            io.requestShutdown();
+            var problem = assertInstanceOf(IllegalStateException.class,
+                    result.get(5, TimeUnit.SECONDS));
+            assertTrue(problem.getMessage().contains("worker cannot join its own physical retirement"));
+            assertEquals(0, closed.get());
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class, () -> queued.get(2, TimeUnit.SECONDS)).getCause());
+            assertThrows(ExecutionException.class, () -> running.get(2, TimeUnit.SECONDS));
+            io.close();
+            assertEquals(1, closed.get());
+        } finally { io.close(); }
+    }
+
     @Test void resourceRegisteredAfterVerifiedRetirementRemainsCallerOwned()
             throws Exception {
         var io = new AsyncNativeIo(1);

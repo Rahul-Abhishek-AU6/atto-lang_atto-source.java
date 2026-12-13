@@ -192,7 +192,7 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
     if case_index >= suite.tests.size {
       break;
     } fi
-    val borrow TestCase test_case = rt borrow suite.tests[case_index];
+    val TestCase test_case = borrow! suite.tests[case_index];
     case_index = case_index + 1;
     let String full_name = suite_name + "/" + test_case.name;
 

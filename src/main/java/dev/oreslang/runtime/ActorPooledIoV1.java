@@ -13,6 +13,15 @@ final class ActorPooledIoV1 {
         private final int[] free;
         private int available;
         private boolean closed;
+        private Object associated_identity;
+        private boolean mixed_association;
+        // Record successful admissions only, before the leased slot can return.
+        private synchronized void associate(ActorRetirementLedgerV1 ledger){
+            if(mixed_association)return;
+            Object identity=ledger.pool_identity();
+            if(associated_identity==null)associated_identity=identity;
+            else if(associated_identity!=identity){mixed_association=true;associated_identity=null;}
+        }
         Pool(int slots,int extent){
             if(slots<1||slots>4096||extent<1)throw new IllegalArgumentException("pool bounds");
             this.extent=extent;storage=new byte[slots][extent];free=new int[slots];available=slots;
@@ -37,9 +46,11 @@ final class ActorPooledIoV1 {
             if(!closed||available!=free.length)return false;
             storage=null;return true;
         }
-        // Trusted caller supplies the associated ledger and other retirement fences.
+        // Pool release is irreversible; identity history is stable once released.
+        // Other scheduler and alias fences remain the trusted caller's responsibility.
         boolean try_retire_after_storage_release(ActorRetirementLedgerV1 ledger){
-            synchronized(this){if(storage!=null)return false;}
+            if(ledger==null)return false;
+            synchronized(this){if(storage!=null||mixed_association||associated_identity!=ledger.pool_identity())return false;}
             return ledger.try_retire();
         }
         synchronized int available(){return available;}
@@ -66,6 +77,7 @@ final class ActorPooledIoV1 {
         this.pool=pool;this.ledger=ledger;slot=pool.acquire();
         try{ticket=ledger.launch_io(handler,pool.storage[slot].length);}
         catch(RuntimeException failure){pool.release(slot);throw failure;}
+        pool.associate(ledger);
         // Fatal Errors fail closed; they must not create a false settlement.
     }
     boolean request_cancel(){return ledger.request_cancel(ticket);}

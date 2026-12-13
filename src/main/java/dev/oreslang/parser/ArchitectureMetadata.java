@@ -5,6 +5,8 @@ import static dev.oreslang.parser.Token.Type.*;
 
 /** Restricted metadata-only declaration parser; never returns complete extraction. */
 public final class ArchitectureMetadata {
+    // Conservative metadata-only name profile shared with JavaScript and Rust.
+    private static final Set<String> RESERVED_PREVIEW_NAMES = Set.of("abstract","actor","arr","as","async","await","block","break","catch","cb","class","conforms","const","continue","contract","cpu","def","default","defer","define","do","done","elif","else","elseif","end","eq","export","extends","false","fi","finally","fnc","for","from","generator","gpu","guard","if","ifnot","impl","implements","import","interface","is","isoactor","let","loop","match","matches","module","mut","namespace","nb","neq","new","nlex","null","obj","of","over","panic","private","pub","quantum","raise","readch","recover","return","routine","rt","select","self","shared","spawn","static","stop","struct","super","susp","suspends","switch","then","throw","trait","trap","true","try","type","typeof","types","unless","unsafe","untrusted","val","void","while","writech","yield");
     private ArchitectureMetadata() {}
     public static String canonicalTokens(List<Token> tokens) {
         if (tokens == null || tokens.size() < 2 || tokens.size() > 8192 ||
@@ -34,7 +36,7 @@ public final class ArchitectureMetadata {
             if (!at(IDENT)) throw fail("expected simple name");
             String n = tokens.get(i++).lexeme();
             if (n == null || !n.matches("[A-Za-z_][A-Za-z0-9_]{0,63}") ||
-                    Set.of("define","pub","as","end").contains(n)) throw fail("invalid simple name");
+                    RESERVED_PREVIEW_NAMES.contains(n)) throw fail("invalid simple name");
             return n;
         }
         String architectureBody() {

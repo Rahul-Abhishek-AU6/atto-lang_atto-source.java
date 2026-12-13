@@ -8,6 +8,7 @@ test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87
 tmpdir=$(mktemp -d)
 guest=$(mktemp --suffix=.atto examples/replay-failure-XXXXXX)
 trap 'rm -f -- "$guest"; rm -rf -- "$tmpdir"' EXIT
+python3 scripts/deterministic-failure-witness.py --self-test
 # Positive control: the original 80-receipt guest must succeed first.
 timeout 900 bash scripts/run-replay-contract-smoke.sh
 python3 - "$source_path" "$guest" <<'PY'
@@ -38,23 +39,7 @@ for attempt in 1 2; do
     echo "unexpected guest exit: $code" >&2
     exit 1
   fi
-  python3 - "$tmpdir/$attempt.out" "$tmpdir/$attempt.err" "$tmpdir/$attempt.witness" <<'PY'
-import pathlib
-import re
-import sys
-out, err = [pathlib.Path(p).read_bytes() for p in sys.argv[1:3]]
-# Strip only ANSI SGR color codes introduced by Maven.
-out, err = [re.sub(rb'\x1b\[[0-9;]*m', b'', data) for data in (out, err)]
-passes = [line for line in out.splitlines() if b'REPLAY-PASS' in line]
-if passes != [b'REPLAY-PASS|capacity'] or b'REPLAY-PASS' in err:
-    raise SystemExit("wrong guest success prefix")
-if b'REPLAY-CONTRACT-DONE' in out + err:
-    raise SystemExit("unexpected terminal success")
-failures = re.findall(rb'REPLAY-FAIL\|([A-Za-z0-9-]+)', out + b'\n' + err)
-if not failures or set(failures) != {b'generation'}:
-    raise SystemExit("wrong or absent guest failure identity")
-pathlib.Path(sys.argv[3]).write_bytes(b'REPLAY-PASS|capacity\nREPLAY-FAIL|generation\n')
-PY
+  python3 scripts/deterministic-failure-witness.py "$tmpdir/$attempt.out" "$tmpdir/$attempt.err" "$tmpdir/$attempt.witness"
 done
 cmp "$tmpdir/1.witness" "$tmpdir/2.witness"
 printf '%s\n' 'GUEST_FAILURE_REPRODUCED (2/2, JVM launcher; not scheduler replay)'

@@ -90,6 +90,18 @@ final class SourceActorHotUpgradeGuestTest {
         return assertInstanceOf(Long.class, step.value().value());
     }
 
+    /** Stop the actor and let its carrier leave the guest before closing the context. */
+    private static void shutDown(Context context, ActorRuntime.ActorRef<Object> ref) throws Exception {
+        try {
+            if (ref != null) {
+                ref.stop();
+                assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS), "actor stopped");
+            }
+        } finally {
+            context.close(true);
+        }
+    }
+
     private record Linked(OresContext runtime, ActorRuntime.ActorCodeExecutor v1,
                           ActorRuntime.ActorCodeExecutor v2) { }
 
@@ -111,7 +123,9 @@ final class SourceActorHotUpgradeGuestTest {
 
     @Test
     void sourceCounterKeepsItsStateAndRefAcrossAnInPlaceUpgrade() throws Exception {
-        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build()) {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
             Linked linked = link(context, V2);
             assertNotNull(linked.v1(), "v1 unit linked");
             assertNotNull(linked.v2(), "v2 unit linked");
@@ -119,6 +133,7 @@ final class SourceActorHotUpgradeGuestTest {
 
             ActorRuntime.ActorRef<Object> ref = actors.spawnCodeActor(
                     ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
             ref.ready().get(10, TimeUnit.SECONDS);
             ref.send(1L);
             assertEquals(6L, nextOutput(ref), "v1: 5 + 1");
@@ -140,15 +155,20 @@ final class SourceActorHotUpgradeGuestTest {
             ref.send(3L);
             assertEquals(111L, nextOutput(ref), "v2 on restored state: 8 + 3 + 100, not 999 + ...");
             assertTrue(ref.isAlive());
+        } finally {
+            shutDown(context, spawned);
         }
     }
 
     @Test
     void aSchemaChangeWithoutAMigratorIsRefusedAndV1KeepsServing() throws Exception {
-        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build()) {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
             Linked linked = link(context, V2_NEW_FIELD);
             ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
                     ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
             ref.ready().get(10, TimeUnit.SECONDS);
 
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -157,6 +177,8 @@ final class SourceActorHotUpgradeGuestTest {
 
             ref.send(4L);
             assertEquals(9L, nextOutput(ref), "v1 still serving: 5 + 4");
+        } finally {
+            shutDown(context, spawned);
         }
     }
 }

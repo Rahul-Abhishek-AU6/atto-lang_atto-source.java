@@ -1402,7 +1402,15 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private TailInvokable tailCallable(Invokable callable) {
-            return new TailCallable(this, callable);
+            return new TailCallable(this, callable, true, false);
+        }
+
+        private TailInvokable namedFunctionValue(Ast.FunctionDecl fn) {
+            // Retain declared result semantics for reified source functions.
+            // Only the internal task result of a non-Future source function
+            // uses the existing source-continuation delivery path.
+            return new TailCallable(this, args -> callFunctionRaw(fn, objectArguments(args)),
+                    fn.async() || fn.returnType().name().equals("Future"), true);
         }
 
         private Runnable actorEndCleanup(List<Object> args) {
@@ -3282,6 +3290,27 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (expressionContainsPotentialSuspension(call.callee(), seen)) return true;
                 if (call.callee() instanceof Ast.MemberExpr member) {
+                    // A qualified module call can enter a recursive or
+                    // cooperative source function just like an unqualified
+                    // call. The local class-method scan below cannot see
+                    // module functions. Use this lookup only to promote the
+                    // caller, never as authority to dispatch a shadowed name.
+                    if (member.receiver() instanceof Ast.NameExpr moduleName) {
+                        Ast.ModuleDecl module = modules.get(moduleName.name());
+                        if (module != null) {
+                            for (Ast.Decl declaration : module.declarations()) {
+                                if (declaration instanceof Ast.FunctionDecl target
+                                        && target.name().equals(member.member())
+                                        && target.parameters().size() == call.arguments().size()
+                                        && !target.generator()
+                                        && (target.async() || target.suspends()
+                                            || target.actorKind() != Ast.ActorKind.NONE
+                                            || functionContainsPotentialSuspension(target, seen))) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                     // Resolve local method families conservatively across
                     // overrides, without turning every builtin call into a task.
                     // Declaration aliases refer to the same AST object. Structural
@@ -3290,6 +3319,13 @@ public final class OresEvalRootNode extends RootNode {
                             new IdentityHashMap<>());
                     for (Ast.ClassDecl klass : classes.values()) {
                         if (!visitedClasses.add(klass)) continue;
+                        // A first-class callable field is not a method slot.
+                        // Its dynamic target can cross code-unit boundaries
+                        // even when this evaluator has no imports of its own.
+                        for (Ast.FieldDecl field : klass.fields()) {
+                            if (field.name().equals(member.member())
+                                    && field.type().name().equals("Fnc")) return true;
+                        }
                         for (Ast.MethodDecl method : klass.methods()) {
                             if (method.name().equals(member.member())
                                     && method.arity() == call.arguments().size()) {
@@ -3340,8 +3376,15 @@ public final class OresEvalRootNode extends RootNode {
                                                 target,
                                                 seen));
                     }
+                    // An unresolved name can be a local or formal first-class
+                    // callable. Its body may belong to a different code unit.
+                    // Without a checked direct target we cannot prove that
+                    // invoking it stays on the synchronous evaluator path.
+                    // This is a scheduling decision, not a source-level
+                    // async effect or an implicit await of a declared Future.
+                    return true;
                 }
-                return false;
+                return true;
             }
             if (expr instanceof Ast.TrapExpr trapped) {
                 return expressionContainsPotentialSuspension(trapped.expression(), seen);
@@ -7109,10 +7152,17 @@ public final class OresEvalRootNode extends RootNode {
                                     }
                                     Invocation invocation =
                                             invokableInvocation(invokable, values);
+                                    // Reified named source functions carry the
+                                    // declared Future boundary; preserve the
+                                    // existing behavior for untyped lambdas.
+                                    boolean declaredFuture =
+                                            invokable instanceof TailCallable callable
+                                                    && callable.declaredFuture()
+                                                    && callable.namedSource();
                                     completeSourceInvocation(
                                             t2,
                                             invocation,
-                                            false,
+                                            declaredFuture,
                                             env,
                                             continuation,
                                             tail);
@@ -7208,7 +7258,8 @@ public final class OresEvalRootNode extends RootNode {
                                 || ((Ast.MethodDecl) invocation.target()).returnType().name().equals("Future");
                 // Builtin Future-returning APIs are values, not suspended
                 // guest source calls. Their consumers explicitly await them.
-                case INVOKABLE -> true;
+                case INVOKABLE -> !(invocation.target() instanceof TailCallable callable)
+                        || callable.declaredFuture();
             };
         }
 
@@ -10322,7 +10373,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    return namedFunctionValue(fn);
                 }
                 if (name.name().equals("to_string")) return (Invokable) args -> {
                     requireOne(args, "to_string");
@@ -13476,7 +13527,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    yield tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    yield namedFunctionValue(fn);
                 }
                 case CLASS -> {
                     Ast.ClassDecl klass = findClass(name);
@@ -13540,7 +13591,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return namedFunctionValue(fn);
             }
             for (Ast.ModuleDecl candidate : program.modules()) {
                 if (!candidate.name().equals(Parser.ROOT_MODULE)
@@ -13731,7 +13782,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return namedFunctionValue(fn);
             }
 
             for (Ast.Decl decl : module.declarations()) {
@@ -15060,7 +15111,7 @@ public final class OresEvalRootNode extends RootNode {
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
 
-    private record TailCallable(Evaluator owner, Invokable delegate) implements TailInvokable {
+    private record TailCallable(Evaluator owner, Invokable delegate, boolean declaredFuture, boolean namedSource) implements TailInvokable {
         @Override public Object call(List<Object> arguments) {
             return delegate.call(arguments);
         }

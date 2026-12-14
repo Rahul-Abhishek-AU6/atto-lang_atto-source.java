@@ -117,6 +117,50 @@ public class StdinDescriptorBrokerProbe {
     }
 
 
+
+    private static void streamDemandCancellation(){
+        for(int order=0;order<3;order++)for(int outcome=0;outcome<4;outcome++){
+            var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
+            var other=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+            var l=g.open();var op=g.next(l.token());var p=g.drive();var foreign=other.next(other.open().token());
+            check(!g.abandon(foreign.token())&&!g.abandon(null));
+            byte[] bytes=outcome==0?new byte[]{88,10,89,10}:outcome==3?new byte[]{(byte)255,10}:null;
+            if(order!=0){check(g.completeChunk(p.ticket(),bytes,outcome==2)==ACCEPTED);
+                if(outcome!=2)check(g.drive().action()==PUBLISHED);}
+            if(order==2)check(g.retire(op.token())&&g.wakeToken()==op.token());
+            check(g.abandon(op.token())&&!g.abandon(op.token())&&g.wakeToken()==null);
+            check(g.dispatch(op.token()).status()==STALE_LEASE);
+            if(order!=2)check(g.next(l.token()).result().status()==READ_BUSY&&g.retire(op.token()));
+            check(g.open().status()==CONSUMER_BUSY);
+            if(order==0)check(g.drive().action()==IDLE&&g.completeChunk(p.ticket(),bytes,outcome==2)==ACCEPTED);
+            var next=g.next(l.token());var result=next.result();
+            if(result.status()==PENDING){
+                check(next.token()!=op.token()&&g.retire(next.token())&&g.drive().action()==PUBLISHED);
+                check(g.wakeToken()==next.token()&&!g.abandon(op.token()));
+                result=g.dispatch(next.token());check(!g.abandon(next.token()));
+            }
+            check(result.status()==(outcome==0?RECORD:outcome==1?EOF:outcome==2?SOURCE_FAILURE:INVALID_RECORD));
+            if(outcome==0){
+                check(result.record().equals("X"));var tail=g.next(l.token());
+                check(tail.result().status()==PENDING&&g.retire(tail.token())&&g.drive().action()==PUBLISHED);
+                check(g.dispatch(tail.token()).record().equals("Y")&&g.close(l.token()));
+            }else check(g.next(l.token()).result().status()==STALE_LEASE);
+            check(g.completeChunk(p.ticket(),null,false)==STALE);g.revoke();check(g.quiescent());
+            other.revoke();check(other.retire(foreign.token())&&other.quiescent());
+        }
+        for(boolean revoke:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+            var l=g.open();var op=g.next(l.token());var p=g.drive();check(g.abandon(op.token()));
+            if(revoke)g.revoke();else check(g.close(l.token()));
+            check(!g.quiescent()&&g.open().status()==READ_BUSY&&g.retire(op.token()));
+            check(g.completeChunk(p.ticket(),new byte[]{88,10},false)==ACCEPTED);
+            if(!revoke){var n=g.next(g.open().token());check(n.result().status()==PENDING&&g.retire(n.token()));
+                check(g.drive().action()==PUBLISHED&&g.dispatch(n.token()).record().equals("X"));g.revoke();}
+            check(g.quiescent());
+        }
+        System.out.println("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences");
+    }
+
     private static void persistentStreamGate(){
         var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
         var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
@@ -166,6 +210,7 @@ public class StdinDescriptorBrokerProbe {
         continuationGate();
         levelWake();
         queuedWakeAuthority();
+        streamDemandCancellation();
         persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {

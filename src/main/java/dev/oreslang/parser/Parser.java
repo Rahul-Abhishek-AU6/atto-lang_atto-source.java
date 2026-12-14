@@ -173,6 +173,7 @@ public final class Parser {
     // This budget also covers other recursive unary and parenthesized forms.
     private static final int MAX_UNARY_NESTING = 128;
     private int unaryNesting;
+    private int unaryNestingLimit = MAX_UNARY_NESTING;
     // Contextual nullary underscore spelling only in a defer registration.
     private boolean deferRegistrationExpression;
     private boolean suppressRefinementOperators;
@@ -10431,8 +10432,8 @@ public final class Parser {
     }
 
     private Ast.Expr parseUnary() {
-        if (unaryNesting >= MAX_UNARY_NESTING) {
-            throw error(peek(), "unary expression nesting exceeds " + MAX_UNARY_NESTING);
+        if (unaryNesting >= unaryNestingLimit) {
+            throw error(peek(), "expression nesting exceeds parser budget");
         }
         unaryNesting++;
         try {
@@ -10792,6 +10793,18 @@ public final class Parser {
     // bodies pass normal type/ownership checks before scheduler lowering.
     // General dynamic expressions and arbitrary arm bodies fail closed.
     private Ast.Expr parseRestrictedCountedSelect() {
+        // Counted scalar grouping/unary recursion shares the restricted
+        // backends' 64-level ceiling, without altering general expressions.
+        int previousLimit = unaryNestingLimit;
+        unaryNestingLimit = Math.min(previousLimit, unaryNesting + 64);
+        try {
+            return parseRestrictedCountedSelectBody();
+        } finally {
+            unaryNestingLimit = previousLimit;
+        }
+    }
+
+    private Ast.Expr parseRestrictedCountedSelectBody() {
         String unsupported = "counted select requires tracked Future result lowering outside restricted scalar read/Future slice";
         long count = -1;
         String dynamicCount = null;

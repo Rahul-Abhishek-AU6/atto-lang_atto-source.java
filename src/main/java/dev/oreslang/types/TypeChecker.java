@@ -3838,6 +3838,15 @@ public final class TypeChecker {
             }
             if (recursiveLambda && declaredAhead instanceof Function) env.replace(binding.name(), declared, binding.kind());
             else env.define(binding.name(), declared, binding.kind(), missingExplicitFields);
+            // This witness belongs to the new immutable lexical binding, not
+            // its spelling or its potentially width-erased resolved type.
+            if (binding.kind() == Ast.BindingKind.CONST && !binding.mutableReferent()
+                    && binding.declaredType() == null && !namedInference
+                    && binding.initializer() instanceof Ast.LambdaExpr lambda
+                    && actual instanceof Function) {
+                env.lookup(binding.name()).closedCallableSource =
+                        closedPureLambdaSignature(lambda, generics);
+            }
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
             env.lookup(binding.name()).strictRecordWidths = Map.copyOf(recordWidths);
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
@@ -4855,6 +4864,25 @@ public final class TypeChecker {
                                 || t.inferArguments()
                                 || !Set.of("int", "bool", "string", "void").contains(t.name()))) {
                     throw new IllegalArgumentException("E_PREFIX_CONVERSION_TARGET: requires a closed scalar callable signature");
+                }
+                if (cast.value() instanceof Ast.NameExpr name) {
+                    // First variable profile: only a same-scope inferred const
+                    // with an independently proven capture-free source signature.
+                    Env.Binding binding = env.bindings.get(name.name());
+                    if (binding == null || binding.kind() != Ast.BindingKind.CONST
+                            || binding.closedCallableSource == null) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_OPERAND: requires a proven immutable local callable");
+                    }
+                    if (!ref.equals(binding.closedCallableSource)) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: source signature mismatch");
+                    }
+                    Type source = typeOf(name, env, generics, self);
+                    Type target = resolve(ref, generics, self);
+                    if (!(source instanceof Function actual) || !(target instanceof Function expected)
+                            || containsUnknown(actual) || !actual.equals(expected)) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: incompatible callable contract");
+                    }
+                    return source;
                 }
                 if (!(cast.value() instanceof Ast.LambdaExpr lambda) || lambda.discardsRest()) {
                     throw new IllegalArgumentException("E_PREFIX_CONVERSION_OPERAND: requires a fresh explicitly typed lambda");
@@ -8038,8 +8066,8 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            allExactInt = checkedIntMatchArmSource(value, arm, armEnv, 0)
-                                    && "int".equals(strictNumericSource(value, armEnv))
+                            boolean eligible = exactIntMatchArmValue(value, arm, armEnv);
+                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv))
                                     && (arm.resultType() == null
                                         || "int".equals(strictNumericName(arm.resultType())));
                         }
@@ -8518,6 +8546,46 @@ public final class TypeChecker {
             return new Function(parameters, result);
         }
         return Unknown.INSTANCE;
+    }
+
+    // A deliberately closed source witness: only explicit scalar parameter
+    // types, a capture-free expression, and no width-changing annotation.
+    // The caller has already type-checked the initializer. Never infer a
+    // source width from Primitive.INT or a binding's declared target type.
+    private static Ast.TypeRef closedPureLambdaSignature(Ast.LambdaExpr lambda, Set<String> generics) {
+        if (lambda.discardsRest() || lambda.nonLexical() || lambda.expressionBody() == null) return null;
+        Map<String, Ast.TypeRef> params = new HashMap<>();
+        List<Ast.TypeRef> ordered = new ArrayList<>();
+        for (Ast.Param p : lambda.parameters()) {
+            Ast.TypeRef type = p.type();
+            if (p.mutable() || p.structural() || generics.contains(type.name())
+                    || !Set.of("int", "bool", "string").contains(type.name())
+                    || !type.equals(Ast.TypeRef.simple(type.name()))
+                    || params.putIfAbsent(p.name(), type) != null) return null;
+            ordered.add(type);
+        }
+        Ast.TypeRef result = closedPureScalarSource(lambda.expressionBody(), params, 0);
+        if (result == null || generics.contains(result.name())
+                || (lambda.declaredReturnType() != null && !result.equals(lambda.declaredReturnType()))) return null;
+        return Ast.TypeRef.functionType(ordered, result);
+    }
+
+    private static Ast.TypeRef closedPureScalarSource(Ast.Expr expr, Map<String, Ast.TypeRef> params, int depth) {
+        if (depth > 64) return null;
+        if (expr instanceof Ast.NameExpr name) return params.get(name.name());
+        if (expr instanceof Ast.LiteralExpr literal) {
+            if (literal.value() instanceof Long) return Ast.TypeRef.simple("int");
+            if (literal.value() instanceof Boolean) return Ast.TypeRef.simple("bool");
+            if (literal.value() instanceof String) return Ast.TypeRef.simple("string");
+            return null;
+        }
+        if (expr instanceof Ast.BinaryExpr binary && Set.of("+", "-", "*").contains(binary.operator())) {
+            Ast.TypeRef left = closedPureScalarSource(binary.left(), params, depth + 1);
+            Ast.TypeRef right = closedPureScalarSource(binary.right(), params, depth + 1);
+            Ast.TypeRef integer = Ast.TypeRef.simple("int");
+            return integer.equals(left) && integer.equals(right) ? integer : null;
+        }
+        return null;
     }
 
     private boolean isChannelType(Type type) {
@@ -13545,9 +13613,10 @@ public final class TypeChecker {
             if (recordWidth != null) return Ast.TypeRef.simple(recordWidth);
             Ast.TypeRef receiver = strictSourceRef(member.receiver(), env);
             if (receiver == null || receiver.isBorrow()) return null;
-            // Closed declared rows preserve exact source member widths; never infer from erased INT.
+            // Exact declared structural fields carry their original source
+            // widths. Never reconstruct a width from erased runtime INT.
             if (receiver.isRecordType() && !receiver.inferArguments()) {
-                return receiver.recordMembers().get(member.member());
+                return receiver.aggregateMembers().get(member.member());
             }
             Ast.ClassDecl klass = findClass(receiver.name());
             if (klass == null || !klass.genericParameters().isEmpty()) return null;
@@ -13580,30 +13649,26 @@ public final class TypeChecker {
         return null;
     }
 
-    // Extend the arm-local width witness only through checked arithmetic
-    // whose leaves independently qualify in this exact arm environment.
-    // Erased INT, a result annotation, outer names, calls and narrow locals
-    // are not evidence. Bound recursion independently of parser budgets.
-    private boolean checkedIntMatchArmSource(
-            Ast.Expr value, Ast.MatchValueArm arm, Env armEnv, int depth) {
-        if (depth > 64) return false;
-        if (value instanceof Ast.BinaryExpr arithmetic
-                && Set.of("+", "-", "*").contains(arithmetic.operator())) {
-            return checkedIntMatchArmSource(arithmetic.left(), arm, armEnv, depth + 1)
-                    && checkedIntMatchArmSource(arithmetic.right(), arm, armEnv, depth + 1);
-        }
-        return contextualIntegerLiteral(value) != null
-                || (value instanceof Ast.MatchExpr nested
-                    && checkedIntMatchScopes.get(nested) == armEnv)
-                || (value instanceof Ast.NameExpr name
-                    && armEnv.bindings.containsKey(name.name())
-                    && (armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.VAL
-                        || armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.CONST)
+    // Compose only the previously admitted exact-int leaf witnesses.
+    // Neither an erased INT type nor a result annotation establishes width.
+    // No outer names, calls, narrowing casts or mixed-width arithmetic are
+    // admitted by this closed arm-local proof.
+    private boolean exactIntMatchArmValue(Ast.Expr value, Ast.MatchValueArm arm, Env armEnv) {
+        if (contextualIntegerLiteral(value) != null) return true;
+        if (value instanceof Ast.MatchExpr nested)
+            return checkedIntMatchScopes.get(nested) == armEnv;
+        if (value instanceof Ast.NameExpr name)
+            return armEnv.bindings.containsKey(name.name())
                     && arm.prefixStatements().stream().anyMatch(stmt ->
                         stmt instanceof Ast.BindingStmt local
                         && local.name().equals(name.name())
-                        && local.kind() == armEnv.bindings.get(name.name()).kind()
-                        && "int".equals(strictNumericName(local.declaredType()))));
+                        && local.kind() == Ast.BindingKind.VAL
+                        && "int".equals(strictNumericName(local.declaredType())));
+        if (value instanceof Ast.BinaryExpr arithmetic
+                && Set.of("+", "-", "*").contains(arithmetic.operator()))
+            return exactIntMatchArmValue(arithmetic.left(), arm, armEnv)
+                    && exactIntMatchArmValue(arithmetic.right(), arm, armEnv);
+        return false;
     }
 
     private String strictNumericSource(Ast.Expr expr, Env env) {
@@ -17347,6 +17412,7 @@ public final class TypeChecker {
             private final Ast.BindingKind kind;
             private final Set<String> uninitializedFields;
             private boolean exactAggregate;
+            private Ast.TypeRef closedCallableSource;
             private Map<String, String> strictRecordWidths = Map.of();
             private Map<Integer, String> strictTupleWidths = Map.of();
 

@@ -364,4 +364,125 @@ final class ExecutionAffineStdioRuntimeTest {
             }
         }
     }
+
+    @Test void compilerAdmissionBoundaryUsesFastPathOrOwnedStepWithoutReevaluation() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        StringBuilder output = new StringBuilder();
+        Writer sink = new Writer() {
+            @Override public void write(char[] c, int off, int len) throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); throw new IOException(e);
+                }
+                output.append(c, off, len);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        StringWriter diagnostics = new StringWriter();
+        try (AsyncStdioLogs out = new AsyncStdioLogs(new PrintWriter(sink));
+             AsyncStdioLogs err = new AsyncStdioLogs(new PrintWriter(diagnostics));
+             OresScheduler scheduler = new OresScheduler(1)) {
+            try {
+                assertThrows(IllegalStateException.class,
+                        () -> OresScheduler.stdioAdmissionOrImmediate(err, "outside"));
+                String frame = "x".repeat(65_536);
+                for (int i = 0; i < 64; i++) out.admitBuffered(frame).get(2, TimeUnit.SECONDS);
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                AtomicInteger turns = new AtomicInteger(), evaluated = new AtomicInteger();
+                AtomicReference<ExecutionContext> owner = new AtomicReference<>();
+                OresFuture<Integer> result = scheduler.start(resume -> {
+                    if (turns.getAndIncrement() == 0) {
+                        owner.set(OresScheduler.currentExecutionContext());
+                        long dispatch = OresScheduler.currentDispatchId();
+                        assertNull(OresScheduler.stdioAdmissionOrImmediate(err, "diagnostic\n"));
+                        assertEquals(dispatch, OresScheduler.currentDispatchId());
+                        assertEquals(1, evaluated.incrementAndGet());
+                        OresScheduler.Step<Integer> step =
+                                OresScheduler.stdioAdmissionOrImmediate(out, "KEEP");
+                        assertNotNull(step);
+                        return step;
+                    }
+                    assertSame(owner.get(), OresScheduler.currentExecutionContext());
+                    assertNull(resume.failure());
+                    assertEquals(1, evaluated.get());
+                    return OresScheduler.done(42);
+                });
+                eventually(() -> out.pendingAdmissionCount() == 1);
+                assertEquals(7, scheduler.startSync(() -> 7).get(2, TimeUnit.SECONDS));
+                err.flushAsync().get(2, TimeUnit.SECONDS);
+                assertEquals("diagnostic\n", diagnostics.toString());
+                assertFalse(result.isDone());
+                release.countDown();
+                assertEquals(42, result.get(5, TimeUnit.SECONDS));
+                assertNull(OresContext.sealBufferedOutput(null, out, err));
+                assertNull(OresContext.closeBufferedOutput(null, out, err));
+                assertEquals(frame.repeat(64) + "KEEP", output.toString());
+                assertEquals(2, turns.get());
+                assertEquals(1, evaluated.get());
+            } finally { release.countDown(); }
+        }
+    }
+
+    @Test void pairedOutputCleanupStillDrainsHealthyDescriptorAfterFailure() throws Exception {
+        Writer failing = new Writer() {
+            @Override public void write(char[] c, int off, int len) throws IOException {
+                throw new IOException("intentional sink failure");
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        StringWriter diagnostics = new StringWriter();
+        AsyncStdioLogs out = new AsyncStdioLogs(new PrintWriter(failing));
+        AsyncStdioLogs err = new AsyncStdioLogs(new PrintWriter(diagnostics));
+        assertTrue(out.tryAdmitImmediate("bad"));
+        assertTrue(err.tryAdmitImmediate("diagnostic"));
+        Throwable failure = OresContext.sealBufferedOutput(null, out, err);
+        assertNotNull(OresContext.closeBufferedOutput(failure, out, err));
+        assertEquals("diagnostic", diagnostics.toString());
+        assertThrows(IllegalStateException.class, () -> err.tryAdmitImmediate("late"));
+    }
+
+    @Test void idlePeerFinalFlushStartsBeforeBlockedDescriptorJoin() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(1);
+        CountDownLatch peerFlushed = new CountDownLatch(1);
+        Writer stalled = new Writer() {
+            @Override public void write(char[] c, int off, int len) { }
+            @Override public void flush() throws IOException {
+                blocked.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); throw new IOException(e);
+                }
+            }
+            @Override public void close() { }
+        };
+        Writer idle = new Writer() {
+            @Override public void write(char[] c, int off, int len) { }
+            @Override public void flush() { peerFlushed.countDown(); }
+            @Override public void close() { }
+        };
+        AsyncStdioLogs out = new AsyncStdioLogs(new PrintWriter(stalled));
+        AsyncStdioLogs err = new AsyncStdioLogs(new PrintWriter(idle));
+        var completion = new java.util.concurrent.CompletableFuture<Throwable>();
+        Thread closer = Thread.ofPlatform().daemon(true).start(() -> {
+            try {
+                Throwable failure = OresContext.sealBufferedOutput(null, out, err);
+                completion.complete(OresContext.closeBufferedOutput(failure, out, err));
+            } catch (Throwable e) { completion.completeExceptionally(e); }
+        });
+        try {
+            assertTrue(blocked.await(2, TimeUnit.SECONDS));
+            assertTrue(peerFlushed.await(2, TimeUnit.SECONDS), "idle peer flush delayed by join");
+            assertFalse(completion.isDone());
+            assertThrows(IllegalStateException.class, () -> out.tryAdmitImmediate("late"));
+            assertThrows(IllegalStateException.class, () -> err.tryAdmitImmediate("late"));
+        } finally { release.countDown(); }
+        assertNull(completion.get(5, TimeUnit.SECONDS));
+        closer.join(2000);
+        assertFalse(closer.isAlive());
+    }
 }

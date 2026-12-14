@@ -476,10 +476,76 @@ public final class TypeChecker {
                 AutomaticPrelude.Profile.HOSTED, false, true);
     }
 
+    /** Closed metadata for already type/ownership-checked, unshadowed stdio sites.
+     * This is a staging proof only: it does not authorize execution, grant I/O,
+     * or attest that the compiler generated a safe continuation.
+     */
+    public enum BufferedStdioSite {
+        STDOUT_WRITE, STDOUT_LINE, STDERR_WRITE, STDERR_LINE
+    }
+
+    public static final class BufferedStdioParkingProof {
+        private final Ast.Program program;
+        private final Map<Ast.CallExpr, BufferedStdioSite> sites;
+        private final boolean closedExecutable;
+
+        private BufferedStdioParkingProof(Ast.Program program, Set<Ast.CallExpr> checked, boolean closedExecutable) {
+            this.closedExecutable = closedExecutable;
+            this.program = program;
+            Map<Ast.CallExpr, BufferedStdioSite> identified = new IdentityHashMap<>();
+            for (Ast.CallExpr call : checked) {
+                // Only classify sites already accepted by the checker. Never
+                // use a source spelling to discover or authorize new sites.
+                Ast.MemberExpr method = (Ast.MemberExpr) call.callee();
+                Ast.MemberExpr endpoint = (Ast.MemberExpr) method.receiver();
+                boolean err = endpoint.member().equals("err") || endpoint.member().equals("stderr");
+                boolean line = method.member().equals("write_line");
+                identified.put(call, err
+                        ? (line ? BufferedStdioSite.STDERR_LINE : BufferedStdioSite.STDERR_WRITE)
+                        : (line ? BufferedStdioSite.STDOUT_LINE : BufferedStdioSite.STDOUT_WRITE));
+            }
+            sites = java.util.Collections.unmodifiableMap(identified);
+        }
+
+        /** Lowering must consume the exact checked/expanded program. */
+        public Ast.Program program() { return program; }
+        public int size() { return sites.size(); }
+        public boolean closedExecutable() { return closedExecutable; }
+
+        /** Value-equal or foreign ASTs cannot replay this metadata. */
+        public BufferedStdioSite site(Ast.Program candidate, Ast.CallExpr call) {
+            return candidate == program ? sites.get(call) : null;
+        }
+    }
+
+    public static BufferedStdioParkingProof checkCanonicalStdioParkingProof(Ast.Program program) {
+        BufferedStdioParkingProof[] checked = new BufferedStdioParkingProof[1];
+        checkTypesWithDiagnostics(program, false, AutomaticPrelude.Profile.HOSTED,
+                false, true, proof -> checked[0] = proof, false);
+        return java.util.Objects.requireNonNull(checked[0]);
+    }
+
+    /** Trusted host qualification lane only; ordinary compiler admission is unchanged. */
+    public static BufferedStdioParkingProof checkClosedBufferedStdio(Ast.Program program, boolean checkedI64) {
+        BufferedStdioParkingProof[] checked = new BufferedStdioParkingProof[1];
+        checkTypesWithDiagnostics(program, false, AutomaticPrelude.Profile.HOSTED,
+                checkedI64, true, proof -> checked[0] = proof, true);
+        return java.util.Objects.requireNonNull(checked[0]);
+    }
+
     private static TypeCheckResult checkTypesWithDiagnostics(
             Ast.Program program, boolean strictAttoEquality,
             AutomaticPrelude.Profile preludeProfile, boolean checkedI64Arithmetic,
             boolean canonicalStdoutCheckOnly) {
+        return checkTypesWithDiagnostics(program, strictAttoEquality, preludeProfile,
+                checkedI64Arithmetic, canonicalStdoutCheckOnly, null, false);
+    }
+
+    private static TypeCheckResult checkTypesWithDiagnostics(
+            Ast.Program program, boolean strictAttoEquality,
+            AutomaticPrelude.Profile preludeProfile, boolean checkedI64Arithmetic,
+            boolean canonicalStdoutCheckOnly,
+            java.util.function.Consumer<BufferedStdioParkingProof> proofSink, boolean closedExecutable) {
         if (preludeProfile == null) {
             throw new IllegalArgumentException("prelude profile cannot be null");
         }
@@ -504,8 +570,13 @@ public final class TypeChecker {
         checker.validateSerializableClasses();
         checker.validate(program);
         if (canonicalStdoutCheckOnly) {
+            BufferedStdioParkingProof proof = new BufferedStdioParkingProof(
+                    program, checker.canonicalStdoutSites, closedExecutable);
+            if (closedExecutable) ClosedBufferedStdioV1.validate(proof);
             OwnershipChecker.checkCanonicalStdoutOnly(program, checker.shortInferredTypeNames,
-                    checker.canonicalStdoutSites);
+                    checker.canonicalStdoutSites, closedExecutable);
+            if (closedExecutable) CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+            if (proofSink != null) proofSink.accept(proof);
         } else {
             CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
         }
@@ -5108,7 +5179,13 @@ public final class TypeChecker {
                 // as the internal unary form, without nesting loan wrappers.
                 case "borrow" -> operand instanceof Borrow existing
                         ? new Borrow(existing.target(), false) : new Borrow(operand, false);
-                case "take" -> operand;
+                case "take" -> {
+                    if (operand instanceof Borrow) {
+                        throw new IllegalArgumentException(
+                                "Atto ownership error: E_BORROW: rt take requires owned data; a borrow cannot regain ownership");
+                    }
+                    yield operand;
+                }
                 case "copy!!" -> {
                     if (operand != Primitive.INT && operand != Primitive.BOOL
                             && !(operand instanceof Types.BoolLiteral)) {
@@ -5265,17 +5342,17 @@ public final class TypeChecker {
                 if (call.typeArgumentsPresent() || call.arguments().size() != 1
                         || call.arguments().getFirst() instanceof Ast.SpreadExpr
                         || call.arguments().getFirst() instanceof Ast.NamedArgExpr) {
-                    throw new IllegalArgumentException("canonical stdout.write requires one positional string");
+                    throw new IllegalArgumentException("canonical buffered stdio requires one positional string");
                 }
                 Type actual = typeOf(call.arguments().getFirst(), env, generics, self);
                 // String literals retain their precise type until contextual
                 // widening. Do not accept unknown, borrowed or arbitrary
                 // string-convertible values at this parking boundary.
                 if (!isStringLike(actual)) {
-                    throw new IllegalArgumentException("canonical stdout.write requires owned string");
+                    throw new IllegalArgumentException("canonical buffered stdio requires owned string");
                 }
                 if (!canonicalStdoutCheckOnly) {
-                    throw new IllegalArgumentException("STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED: canonical stdout.write is check-only");
+                    throw new IllegalArgumentException("STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED: canonical buffered stdio write/write_line is check-only");
                 }
                 canonicalStdoutSites.add(call);
                 return Primitive.VOID;
@@ -5928,6 +6005,10 @@ public final class TypeChecker {
                 Type receiver = deref(typeOf(member.receiver(), env, generics, self));
                 Type receiverValueType = receiver;
                 receiver = receiverDispatchType(receiver);
+                if (member.member().equals("serve") && receiver instanceof Named server
+                        && server.name().equals("HttpServer") && findClass("HttpServer") == null) {
+                    return checkHttpServe(call, env, generics, self);
+                }
                 if (receiver instanceof Named enumReceiver && nominalEnums != null
                         && nominalEnums.enums().containsKey(enumReceiver.name())) {
                     // Enum body methods are lowered to `Enum$method(Enum self, ...)`.
@@ -8781,13 +8862,19 @@ public final class TypeChecker {
         }
     }
 
+    // Retain the existing check-only lane and its identity-indexed parking sites.
+    // Resolve only canonical built-in names; never grant a shadowed receiver
+    // an ambient process I/O capability or bypass ordinary method checking.
     private boolean canonicalStdoutCall(Ast.CallExpr call, Env env) {
-        if (!(call.callee() instanceof Ast.MemberExpr write) || !write.member().equals("write")
+        if (!(call.callee() instanceof Ast.MemberExpr write)
+                || !Set.of("write", "write_line").contains(write.member())
                 || !(write.receiver() instanceof Ast.MemberExpr endpoint)
                 || !(endpoint.receiver() instanceof Ast.NameExpr root)
                 || env.lookup(root.name()) != null) return false;
         return canonicalStdoutRoot(root.name(), env)
-                && canonicalStdoutEndpoint(root.name(), endpoint.member());
+                && (canonicalStdoutEndpoint(root.name(), endpoint.member())
+                    || root.name().equals("stdio") && endpoint.member().equals("err")
+                    || root.name().equals("process") && endpoint.member().equals("stderr"));
     }
 
     private boolean canonicalStdoutRoot(String name, Env env) {
@@ -10257,6 +10344,39 @@ public final class TypeChecker {
         return new Function(parameters, new Named("Future", List.of(result)));
     }
 
+    private Type checkHttpServe(Ast.CallExpr call, Env env, Set<String> generics, Type self) {
+        if (call.typeArgumentsPresent() || call.arguments().size() != 3
+                || !(call.arguments().get(1) instanceof Ast.LiteralExpr literal)
+                || !(literal.value() instanceof String methodName)) {
+            throw new IllegalArgumentException(
+                    "HttpServer.serve requires a dispatcher, literal method name and lane count");
+        }
+        Type target = receiverDispatchType(deref(typeOf(call.arguments().getFirst(), env, generics, self)));
+        if (!(target instanceof Named nominal))
+            throw new IllegalArgumentException("HttpServer.serve requires a concrete dispatcher class");
+        Ast.ClassDecl klass = findClass(nominal.name());
+        ResolvedMethod callback = klass == null || klass.actorKind() != Ast.ActorKind.NONE ? null
+                : findMethodTarget(klass, nominal, methodName, 1, new LinkedHashSet<>());
+        if (callback == null || !isHttpDispatchMethod(callback.method()))
+            throw new IllegalArgumentException(
+                    "HTTP dispatcher requires a public synchronous method with readonly self and take! HttpExchange returning void");
+        requireAssignable(typeOf(call.arguments().getLast(), env, generics, self),
+                Primitive.INT, "HTTP dispatch lane count");
+        return new Named("Future", List.of(Primitive.VOID));
+    }
+
+    /** The evaluator repeats this check for the method on the actual receiver. */
+    public static boolean isHttpDispatchMethod(Ast.MethodDecl method) {
+        return !method.isStatic() && !method.isAbstract() && !method.async() && !method.suspends()
+                && method.visibility() == Ast.Visibility.PUBLIC && method.genericParameters().isEmpty()
+                && (method.explicitReceiverType() == null || !method.explicitReceiverType().mutableBorrow())
+                && method.annotations().stream().anyMatch(a -> a.name().equals("$ReadonlySelf"))
+                && method.parameters().size() == 1
+                && method.parameters().getFirst().consuming() && !method.parameters().getFirst().structural()
+                && method.parameters().getFirst().type().equals(Ast.TypeRef.simple("HttpExchange"))
+                && method.returnType().equals(Ast.TypeRef.simple("void"));
+    }
+
     private static Type builtinHttpMember(Type receiver, String name) {
         if (!(receiver instanceof Named named)) return null;
         Type exchange = new Named("HttpExchange", List.of());
@@ -10282,8 +10402,11 @@ public final class TypeChecker {
                 default -> throw new IllegalArgumentException("unknown HTTP handler member " + name);
             };
             case "HttpServer" -> switch (name) {
-                case "port", "active", "accepted", "rejected", "completed" -> Primitive.INT;
+                case "port", "active", "peak_active", "accepted", "rejected", "completed",
+                     "pooled_created", "pooled_reused" -> Primitive.INT;
                 case "accept" -> new Function(List.of(), new Named("Future", List.of(exchange)));
+                case "serve" -> throw new IllegalArgumentException(
+                        "HttpServer.serve must be called directly with a literal method name");
                 case "shutdown" -> new Function(List.of(Primitive.INT), voidFuture);
                 default -> throw new IllegalArgumentException("unknown HTTP server member " + name);
             };
@@ -10322,6 +10445,7 @@ public final class TypeChecker {
                 case "method", "target", "request_id", "operation_id", "server_timing",
                      "dispatch_handler", "dispatch_binding", "dispatch_authority_class" -> Primitive.STRING;
                 case "pipeline_id", "contract_id", "actor_startup_ns", "move_to_claim_ns", "admitted_ns",
+                     "http_queued_ns", "accept_ready_ns",
                      "dispatch_scope_generation", "dispatch_actor_generation",
                      "dispatch_exchange_generation", "dispatch_sequence" -> Primitive.INT;
                 case "dispatch_receipt_valid" -> new Function(

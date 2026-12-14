@@ -15,3 +15,4 @@ jobs:
       - run: |
           javac -Xlint:all -Werror -d /tmp/classes src/main/java/dev/oreslang/runtime/StdinLeaseHost.java src/main/java/dev/oreslang/runtime/StdinByteFramer.java src/main/java/dev/oreslang/runtime/StdinDescriptorBroker.java verification/stdin-lease/StdinDescriptorBrokerProbe.java
           java -cp /tmp/classes StdinDescriptorBrokerProbe
+          printf '\360\237\230\200\r\n\nx\r' | java -cp /tmp/classes StdinDescriptorBrokerProbe --pipe

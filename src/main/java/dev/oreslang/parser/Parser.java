@@ -10906,6 +10906,8 @@ public final class Parser {
         if (--budget[0] < 0) throw new IllegalArgumentException("count expression budget");
         if (expression instanceof Ast.LiteralExpr literal && literal.value() instanceof Long value)
             return value;
+        if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+            return Math.negateExact(foldCountedConstant(unary.operand(), budget));
         if (expression instanceof Ast.BinaryExpr binary) {
             long left = foldCountedConstant(binary.left(), budget);
             long right = foldCountedConstant(binary.right(), budget);
@@ -10931,6 +10933,10 @@ public final class Parser {
             Ast.Expr item = pending.pop();
             if (item instanceof Ast.LiteralExpr literal && literal.value() instanceof Long) continue;
             if (item instanceof Ast.NameExpr name && name.name().equals(binding)) continue;
+            if (item instanceof Ast.UnaryExpr unary && unary.operator().equals("-")) {
+                pending.push(unary.operand());
+                continue;
+            }
             if (!(item instanceof Ast.BinaryExpr binary)
                     || !List.of("+", "-", "*").contains(binary.operator())) return false;
             pending.push(binary.right());
@@ -10942,6 +10948,9 @@ public final class Parser {
     private static Ast.Expr copyCountedScalarProjection(Ast.Expr expression) {
         if (expression instanceof Ast.LiteralExpr literal) return new Ast.LiteralExpr(literal.value());
         if (expression instanceof Ast.NameExpr name) return new Ast.NameExpr(name.name());
+        if (expression instanceof Ast.UnaryExpr unary)
+            return new Ast.BinaryExpr("-", new Ast.LiteralExpr(0L),
+                    copyCountedScalarProjection(unary.operand()));
         Ast.BinaryExpr binary = (Ast.BinaryExpr) expression;
         return new Ast.BinaryExpr(binary.operator(),
                 copyCountedScalarProjection(binary.left()), copyCountedScalarProjection(binary.right()));

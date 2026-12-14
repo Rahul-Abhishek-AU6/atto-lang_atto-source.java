@@ -73,4 +73,46 @@ public final class StdinDescriptorBroker {
         revoked=true; host.revoke(); clearTail(); frame=null;
         if (physical!=null && chunk==null) finishRecord(null,true);
     }
+
+// Trusted serialized one-shot continuation; scheduler authenticates retirement.
+// Try dispatch on retirement, every accepted transport completion (including
+// failure), and Published drive. No periodic polling or guest ABI here.
+public static final class StdinReadContinuation {
+    public record Begin(StdinLeaseHost.Read result, StdinLeaseHost.Lease token) {}
+    private final StdinDescriptorBroker broker;
+    private StdinLeaseHost.Lease wait;
+    private boolean retired, abandoned;
+    public StdinReadContinuation(int recordLimit,int chunkLimit) {
+        broker=new StdinDescriptorBroker(recordLimit,chunkLimit);
+    }
+    private void clear(){wait=null;retired=abandoned=false;}
+    private boolean owns(StdinLeaseHost.Lease token){return wait!=null&&wait==token;}
+    public Begin begin(){
+        if(wait!=null)return new Begin(new StdinLeaseHost.Read(StdinLeaseHost.Status.READ_BUSY,null),null);
+        var claim=broker.claim(StdinLeaseHost.Kind.READ);
+        if(claim.status()!=StdinLeaseHost.Status.OK)return new Begin(new StdinLeaseHost.Read(claim.status(),null),null);
+        var result=broker.request(claim.token());
+        if(result.status()==StdinLeaseHost.Status.PENDING){wait=claim.token();return new Begin(result,wait);}
+        return new Begin(result,null);
+    }
+    public boolean retire(StdinLeaseHost.Lease token){
+        if(!owns(token)||retired)return false;
+        retired=true;if(abandoned)clear();return true;
+    }
+    public boolean abandon(StdinLeaseHost.Lease token){
+        if(!owns(token)||abandoned||!broker.cancel(token))return false;
+        abandoned=true;if(retired)clear();return true;
+    }
+    public StdinLeaseHost.Read dispatch(StdinLeaseHost.Lease token){
+        if(!owns(token)||abandoned)return new StdinLeaseHost.Read(StdinLeaseHost.Status.STALE_LEASE,null);
+        if(!retired)return new StdinLeaseHost.Read(StdinLeaseHost.Status.PENDING,null);
+        var result=broker.poll(token);if(result.status()!=StdinLeaseHost.Status.PENDING)clear();return result;
+    }
+    public StdinDescriptorBroker.Drive drive(){return broker.drive();}
+    public StdinDescriptorBroker.Completion completeChunk(StdinDescriptorBroker.Chunk ticket,byte[] bytes,boolean failed){
+        return broker.completeChunk(ticket,bytes,failed);
+    }
+    public void revoke(){broker.revoke();if(wait!=null){abandoned=true;if(retired)clear();}}
+    public boolean quiescent(){return wait==null&&broker.quiescent();}
+}
 }

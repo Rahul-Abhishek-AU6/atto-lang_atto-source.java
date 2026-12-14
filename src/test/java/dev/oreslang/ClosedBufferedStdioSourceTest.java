@@ -60,4 +60,75 @@ final class ClosedBufferedStdioSourceTest {
                 () -> OresLanguage.openClosedBufferedStdio("expansion.ores", source.toString()));
         assertTrue(failure.getMessage().contains("BUFFERED_STDIO_CLOSED_PROFILE_UNSUPPORTED"));
     }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(40)
+    void actualSourceWaitsAtFullOutputCallBeforeExecutingNextStatement() throws Exception {
+        String frame = "x".repeat(65_536);
+        String text = "fnc fill(string msg): void { "
+                + "stdio.out.write(msg); ".repeat(64) + "return; } "
+                + "fnc tail(): void { stdio.err.write_line(\"BEFORE\"); "
+                + "process.stdout.write_line(\"TAIL\"); stdio.err.write_line(\"AFTER\"); return; } "
+                + "pub fnc main(): int { fill(\"" + frame + "\"); tail(); return 42; }";
+        String id = "buffered-stdio-pressure.ores";
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var before = new java.util.concurrent.CountDownLatch(1);
+        var after = new java.util.concurrent.CountDownLatch(1);
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        var gated = new java.io.OutputStream() {
+            private void waitForRelease() throws java.io.IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new java.io.IOException("test output gate timed out");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException(failure);
+                }
+            }
+            @Override public void write(int b) throws java.io.IOException {
+                waitForRelease(); out.write(b);
+            }
+            @Override public void write(byte[] b, int offset, int length) throws java.io.IOException {
+                waitForRelease(); out.write(b, offset, length);
+            }
+        };
+        var diagnostic = new java.io.OutputStream() {
+            private void observe() {
+                String value = err.toString(StandardCharsets.UTF_8);
+                if (value.contains("BEFORE\n")) before.countDown();
+                if (value.contains("AFTER\n")) after.countDown();
+            }
+            @Override public void write(int b) { err.write(b); observe(); }
+            @Override public void write(byte[] b, int offset, int length) {
+                err.write(b, offset, length); observe();
+            }
+        };
+        var host = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var result = host.submit(() -> {
+                var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
+                        .mimeType(OresLanguage.MIME_TYPE).build();
+                try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                        .out(gated).err(diagnostic).build();
+                     var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+                    return context.eval(source).asInt();
+                }
+            });
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(before.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(after.await(300, java.util.concurrent.TimeUnit.MILLISECONDS),
+                    "guest ran beyond a full-buffer admission");
+            assertFalse(result.isDone());
+            release.countDown();
+            assertEquals(42, result.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(frame.repeat(64) + "TAIL\n", out.toString(StandardCharsets.UTF_8));
+            assertEquals("BEFORE\nAFTER\n", err.toString(StandardCharsets.UTF_8));
+        } finally {
+            release.countDown();
+            host.shutdownNow();
+        }
+    }
 }

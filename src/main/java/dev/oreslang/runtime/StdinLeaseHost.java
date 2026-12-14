@@ -98,6 +98,11 @@ public final class StdinLeaseHost {
         return Status.OK;
     }
     public boolean ready(Lease token) { return owns(token)&&pending&&(staged!=null||eof||failure!=null); }
+    /** Owner lane: cancel one demand, retaining the stream and physical ticket. */
+    public boolean cancelPending(Lease token) {
+        if (!owns(token) || kind != Kind.STREAM || !pending) return false;
+        pending = false; return true;
+    }
     public boolean cancel(Lease token) {
         if (!owns(token)) return false;
         lease = null; pending = false; return true;

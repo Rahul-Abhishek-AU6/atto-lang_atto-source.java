@@ -12604,6 +12604,18 @@ public final class Parser {
                 args.add(new Ast.SpreadExpr(parseExpression()));
                 continue;
             }
+            if (match(COLON)) {
+                Token nameToken = consume(IDENT, "named argument shorthand requires an identifier");
+                String name = nameToken.lexeme();
+                if (!check(COMMA) && !check(terminator)) {
+                    throw error(peek(), "named argument shorthand requires a single identifier");
+                }
+                // A Pair may contribute a different key; lexical duplicate
+                // checks would be premature until the typed binder resolves it.
+                namedStarted = true;
+                args.add(new Ast.NamedArgExpr(name, new Ast.NameExpr(name), true));
+                continue;
+            }
             if (check(IDENT) && (checkNext(COLON) || (canonicalAttoSource && checkNext(EQUAL)))) {
                 namedStarted = true;
                 String name = advance().lexeme();

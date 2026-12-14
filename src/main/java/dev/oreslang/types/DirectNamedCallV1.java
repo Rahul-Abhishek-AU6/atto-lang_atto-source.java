@@ -21,7 +21,14 @@ public final class DirectNamedCallV1 {
                 && type.arguments().stream().allMatch(t -> copyType(t, depth + 1));
         return type.arguments().isEmpty() && (type.name().equals("int") || type.name().equals("bool"));
     }
+    public static boolean supportsLexicalPunType(Ast.TypeRef type) {
+        return copyType(type, 0);
+    }
     public static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target) {
+        return bind(call, target, named -> false);
+    }
+    static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target,
+            java.util.function.Predicate<Ast.NamedArgExpr> provedNonPair) {
         if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent() || !hasNamed(call)
                 || !(call.callee() instanceof Ast.NameExpr name) || !name.name().equals(target.name())
                 || target.actorKind() != Ast.ActorKind.NONE || target.async() || target.suspends()
@@ -36,6 +43,9 @@ public final class DirectNamedCallV1 {
             if (item instanceof Ast.SpreadExpr) throw unsupported();
             if (item instanceof Ast.NamedArgExpr named) {
                 if (named.value() instanceof Ast.SpreadExpr) throw unsupported();
+                if (named.pun() && !provedNonPair.test(named)) {
+                    throw new IllegalArgumentException("NAMED_PUN_TYPE_UNSUPPORTED: checked non-Pair source type required; Pair payload/key lowering is not enabled");
+                }
                 inputs.add(CheckedCallPlan.InputSlot.named(named.name(), i));
             } else inputs.add(CheckedCallPlan.InputSlot.positional(i));
         }

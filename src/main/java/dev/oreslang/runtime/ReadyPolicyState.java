@@ -8,6 +8,8 @@ package dev.oreslang.runtime;
 final class ReadyPolicyState {
     record Config(long rate, long period, long burst, long cooldown, long limit) {}
     enum Decision { ELIGIBLE, BLOCKED, INVALID }
+    enum DeadlineKind { READY, FUTURE, EXHAUSTED, OUT_OF_RANGE, INVALID }
+    record Deadline(DeadlineKind kind, long tick) {}
     private final Config config;
     private final boolean valid;
     private final long[] history;
@@ -45,6 +47,23 @@ final class ReadyPolicyState {
         if (config.rate != 0 && size - expired(now) >= config.rate) return Decision.BLOCKED;
         if (config.burst != 0 && available(now) < config.period) return Decision.BLOCKED;
         return Decision.ELIGIBLE;
+    }
+    // Advisory only; revalidate under the coordinator lock at commit.
+    Deadline nextEligible(long now) {
+        if (!valid || now < 0 || (committed && now < last))
+            return new Deadline(DeadlineKind.INVALID, 0);
+        if (config.limit != 0 && count >= config.limit)
+            return new Deadline(DeadlineKind.EXHAUSTED, 0);
+        long delay = 0;
+        if (committed) delay = Math.max(delay, config.cooldown - (now - last));
+        if (config.rate != 0 && size - expired(now) >= config.rate)
+            delay = Math.max(delay, config.period - (now - history[head]));
+        if (config.burst != 0) {
+            long missing = config.period - available(now);
+            if (missing > 0) delay = Math.max(delay, missing / config.rate + (missing % config.rate == 0 ? 0 : 1));
+        }
+        if (delay > Long.MAX_VALUE - now) return new Deadline(DeadlineKind.OUT_OF_RANGE, 0);
+        return new Deadline(delay == 0 ? DeadlineKind.READY : DeadlineKind.FUTURE, now + delay);
     }
     boolean tryCommit(long now, boolean authorized) {
         if (!authorized || probe(now) != Decision.ELIGIBLE) return false;

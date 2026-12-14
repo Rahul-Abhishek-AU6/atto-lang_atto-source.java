@@ -22,6 +22,18 @@ public final class ReadyPolicyStateSmoke {
             for (long t : times) if (now - t < p.period()) n++;
             return (p.rate() == 0 || n < p.rate()) && (p.burst() == 0 || credit >= p.period());
         }
+        void verifyDeadline(ReadyPolicyState state) {
+            var prediction = state.nextEligible(now);
+            if (p.limit() != 0 && times.size() >= p.limit()) {
+                check(prediction.kind() == ReadyPolicyState.DeadlineKind.EXHAUSTED);
+                return;
+            }
+            var copy = new Oracle(p);
+            copy.times.addAll(times); copy.now = now; copy.credit = credit;
+            while (!copy.ready() && copy.now - now < 8) copy.tick();
+            check(copy.ready() && prediction.tick() == copy.now);
+            check(prediction.kind() == (copy.now == now ? ReadyPolicyState.DeadlineKind.READY : ReadyPolicyState.DeadlineKind.FUTURE));
+        }
         void commit() { times.add(now); if (p.burst() != 0) credit -= p.period(); }
     }
     public static void main(String[] args) {
@@ -33,6 +45,7 @@ public final class ReadyPolicyStateSmoke {
                 var state = new ReadyPolicyState(cfg,3); var ref = new Oracle(cfg); int digits = seq;
                 for (int j = 0; j < 6; j++, digits /= 3) {
                     check((state.probe(ref.now) == ELIGIBLE) == ref.ready());
+                    ref.verifyDeadline(state);
                     if (digits % 3 == 0) ref.tick();
                     else if (digits % 3 == 1) {
                         boolean expected = ref.ready();
@@ -40,6 +53,7 @@ public final class ReadyPolicyStateSmoke {
                         if (expected) ref.commit();
                     } else check(!state.tryCommit(ref.now,false));
                     check((state.probe(ref.now) == ELIGIBLE) == ref.ready());
+                    ref.verifyDeadline(state);
                     edges++;
                 }
                 traces++;
@@ -61,7 +75,17 @@ public final class ReadyPolicyStateSmoke {
         check(new ReadyPolicyState(new ReadyPolicyState.Config(4,1,0,0,0),3).probe(0) == INVALID);
         var once = new ReadyPolicyState(new ReadyPolicyState.Config(0,0,0,0,1),3);
         check(!once.tryCommit(0,false) && once.tryCommit(0,true) && !once.tryCommit(m,true));
+        var late = new ReadyPolicyState(new ReadyPolicyState.Config(1,2,0,0,0),1);
+        check(late.tryCommit(m-1,true));
+        check(late.nextEligible(m).kind() == ReadyPolicyState.DeadlineKind.OUT_OF_RANGE);
+        check(late.nextEligible(m-2).kind() == ReadyPolicyState.DeadlineKind.INVALID);
+        var exact = new ReadyPolicyState(new ReadyPolicyState.Config(1,1,0,0,0),1);
+        check(exact.tryCommit(m-1,true));
+        check(exact.nextEligible(m-1).tick() == m);
+        check(exact.nextEligible(m).kind() == ReadyPolicyState.DeadlineKind.READY);
+        check(once.nextEligible(m).kind() == ReadyPolicyState.DeadlineKind.EXHAUSTED);
+        check(invalid.nextEligible(0).kind() == ReadyPolicyState.DeadlineKind.INVALID);
         check(traces == 242757 && edges == 1456542);
-        System.out.println("READY_POLICY_HOST_PASS traces=" + traces + " transitions=" + edges);
+        System.out.println("READY_POLICY_HOST_PASS traces=" + traces + " transitions=" + edges + " deadlines=" + edges * 2);
     }
 }

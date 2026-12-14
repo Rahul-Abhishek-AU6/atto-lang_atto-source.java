@@ -300,4 +300,76 @@ final class CountedSelectTaskCursorTest {
         }
         System.out.println("COUNTED_CANCEL_PROJECTION_PASS rounds=32");
     }
+
+    @Test void actorStopDuringProjectionRetainsPhysicalTurn() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            for (int round=0; round<16; round++) {
+                var channel = new ChannelRuntime.Channel<Long>(2);
+                var peer = new OresFuture<Long>();
+                assertTrue(channel.tryWrite(7L)); assertTrue(channel.tryWrite(9L));
+                var entered = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                var exits = new java.util.concurrent.atomic.AtomicInteger();
+                var handle = new AtomicReference<TaskHandle<Integer>>();
+                var stopError = new AtomicReference<Throwable>();
+                var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                    var selected = new AtomicReference<CountedSelectReadCursor>();
+                    handle.set(runtime.startTrackedActorTask(resume -> {
+                        if (resume.initial()) {
+                            var c = CountedSelectReadCursor.taskOwnedOrdered(1,
+                                List.of(ChannelRuntime.read(channel),ChannelRuntime.await(peer)),
+                                ChannelRuntime.SelectPolicy.PRIORITY);
+                            c.setTaskArmProjections(List.of(v -> {
+                                entered.countDown();
+                                boolean interrupted=false;
+                                try {
+                                    for (;;) {
+                                        try {
+                                            if (!release.await(5,TimeUnit.SECONDS))
+                                                throw new AssertionError("projection release timeout");
+                                            break;
+                                        } catch (InterruptedException e) { interrupted=true; }
+                                    }
+                                    return v;
+                                } finally {
+                                    exits.incrementAndGet();
+                                    if (interrupted) Thread.currentThread().interrupt();
+                                }
+                            },v -> { throw new AssertionError("losing projection"); }));
+                            selected.set(c);
+                            return OresScheduler.await(c.beginTaskRound());
+                        }
+                        assertTrue(selected.get().retireRound());
+                        return OresScheduler.done(42);
+                    }));
+                });
+                actor.send("start");
+                Thread stopper = null;
+                try {
+                    assertTrue(entered.await(5,TimeUnit.SECONDS));
+                    stopper = Thread.startVirtualThread(() -> {
+                        try { actor.stop(); } catch (Throwable t) { stopError.set(t); }
+                    });
+                    // Observe logical cancellation, not a scheduling delay.
+                    assertThrows(java.util.concurrent.CancellationException.class,
+                        () -> handle.get().result().get(3,TimeUnit.SECONDS));
+                    assertFalse(handle.get().getDone().isDone());
+                    assertFalse(actor.awaitTermination(1,TimeUnit.MILLISECONDS));
+                    assertEquals(0,exits.get());
+                    assertEquals(0,channel.pendingRegistrations()+peer.pendingRuntimeWaiterCount());
+                    assertFalse(peer.isDone());
+                } finally {
+                    release.countDown();
+                    if (stopper != null) stopper.join(5000);
+                }
+                assertNull(stopError.get());
+                assertTrue(actor.awaitTermination(5,TimeUnit.SECONDS));
+                assertInstanceOf(TaskHandle.Cancelled.class,handle.get().getDone().get(5,TimeUnit.SECONDS));
+                assertEquals(1,exits.get());
+                assertEquals(9L,channel.tryRead().orElseThrow());
+                assertTrue(peer.completeFromRuntime(42L));
+            }
+        }
+        System.out.println("ACTOR_STOP_PROJECTION_PASS rounds=16");
+    }
 }

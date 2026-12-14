@@ -48,10 +48,16 @@ public final class TransactionBindingReference {
         MessageDigest h=sha();h.update("atto-tx-decision-v1\0".getBytes(StandardCharsets.US_ASCII));
         h.update(plan);h.update((byte)(commit?1:2));return h.digest();
     }
-    public static boolean complete(List<Participant> plan,List<Participant> trusted){
+    public record Prepared(byte[] planDigest, Participant participant) {
+        public Prepared { if(planDigest==null||planDigest.length!=32||participant==null)throw new IllegalArgumentException("receipt"); planDigest=planDigest.clone(); }
+        @Override public byte[] planDigest(){return planDigest.clone();}
+    }
+    private static List<Prepared> receipts(byte[] digest,List<Participant> parts){return parts.stream().map(p->new Prepared(digest,p)).toList();}
+    public static boolean complete(byte[] digest,List<Participant> plan,List<Prepared> trusted){
         if(trusted==null||plan.size()!=trusted.size())return false;
         try{
-            List<Participant> a=canonical(plan),b=canonical(trusted);
+            if(digest==null||digest.length!=32||trusted.stream().anyMatch(r->r==null||!Arrays.equals(r.planDigest,digest)))return false;
+            List<Participant> a=canonical(plan),b=canonical(trusted.stream().map(Prepared::participant).toList());
             for(int i=0;i<a.size();i++){
                 Participant x=a.get(i),y=b.get(i);
                 if(!Arrays.equals(x.id,y.id)||x.epoch!=y.epoch||!Arrays.equals(x.intent,y.intent))return false;
@@ -73,14 +79,15 @@ public final class TransactionBindingReference {
         for(int mask=0;mask<8;mask++){
             List<Participant> selected=new ArrayList<>();
             for(int i=0;i<3;i++)if((mask&(1<<i))!=0)selected.add(p.get(i));
-            require(complete(p,selected)==(mask==7));
+            require(complete(h,p,receipts(h,selected))==(mask==7));
         }
         require(Arrays.equals(h,plan(domain,tenant,tx,List.of(p.get(2),p.get(0),p.get(1)))));
         require(!Arrays.equals(h,plan(domain,bytes(16,4),tx,p)));
         require(!Arrays.equals(h,plan(domain,tenant,bytes(16,4),p)));
         require(!Arrays.equals(h,plan(bytes(16,4),tenant,tx,p)));
-        require(!complete(p,List.of(p.get(0),p.get(0),p.get(2))));
-        require(!complete(p,List.of(p.get(0),new Participant(bytes(16,2),1L<<53,bytes(32,12)),p.get(2))));
+        require(!complete(h,p,receipts(h,List.of(p.get(0),p.get(0),p.get(2)))));
+        require(!complete(h,p,receipts(h,List.of(p.get(0),new Participant(bytes(16,2),1L<<53,bytes(32,12)),p.get(2)))));
+        require(!complete(h,p,receipts(plan(domain,tenant,bytes(16,4),p),p)));
         reject(()->plan(domain,tenant,tx,List.of(p.get(0),p.get(0))));
         reject(()->plan(domain,tenant,tx,List.of()));
         reject(()->new Participant(bytes(16,1),0,bytes(32,11)));

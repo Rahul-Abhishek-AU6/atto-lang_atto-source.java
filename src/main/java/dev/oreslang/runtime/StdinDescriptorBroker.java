@@ -26,6 +26,7 @@ public final class StdinDescriptorBroker {
     public StdinLeaseHost.Read request(StdinLeaseHost.Lease lease) { return host.request(lease); }
     public StdinLeaseHost.Read poll(StdinLeaseHost.Lease lease) { return host.poll(lease); }
     public boolean cancel(StdinLeaseHost.Lease lease) { return host.cancel(lease); }
+    public boolean cancelPending(StdinLeaseHost.Lease lease){return host.cancelPending(lease);}
     public boolean ready(StdinLeaseHost.Lease token){return host.ready(token);}
     public int retainedBytes() { return end-pos; }
     public boolean quiescent() { return host.quiescent() && chunk == null; }
@@ -158,6 +159,10 @@ public static final class StdinStreamContinuation {
         var r=broker.poll(stream);
         if(r.status()!=StdinLeaseHost.Status.PENDING){if(r.status()!=StdinLeaseHost.Status.RECORD)stream=null;clear();}
         return r;
+    }
+    public boolean abandon(Op op){
+        if(!owns(op)||abandoned||!broker.cancelPending(stream))return false;
+        abandoned=true;if(retired)clear();return true;
     }
     public boolean close(StdinLeaseHost.Lease lease){
         if(stream==null||stream!=lease||!broker.cancel(lease))return false;

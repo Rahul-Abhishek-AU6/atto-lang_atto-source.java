@@ -26,6 +26,7 @@ public final class StdinDescriptorBroker {
     public StdinLeaseHost.Read request(StdinLeaseHost.Lease lease) { return host.request(lease); }
     public StdinLeaseHost.Read poll(StdinLeaseHost.Lease lease) { return host.poll(lease); }
     public boolean cancel(StdinLeaseHost.Lease lease) { return host.cancel(lease); }
+    public boolean ready(StdinLeaseHost.Lease token){return host.ready(token);}
     public int retainedBytes() { return end-pos; }
     public boolean quiescent() { return host.quiescent() && chunk == null; }
     private void clearTail() { Arrays.fill(tail,0,end,(byte)0); pos=end=0; }
@@ -103,6 +104,8 @@ public static final class StdinReadContinuation {
         if(!owns(token)||abandoned||!broker.cancel(token))return false;
         abandoned=true;if(retired)clear();return true;
     }
+    /** Non-consuming level-triggered ready token, or null. */
+    public StdinLeaseHost.Lease wakeToken(){return wait!=null&&retired&&!abandoned&&broker.ready(wait)?wait:null;}
     public StdinLeaseHost.Read dispatch(StdinLeaseHost.Lease token){
         if(!owns(token)||abandoned)return new StdinLeaseHost.Read(StdinLeaseHost.Status.STALE_LEASE,null);
         if(!retired)return new StdinLeaseHost.Read(StdinLeaseHost.Status.PENDING,null);

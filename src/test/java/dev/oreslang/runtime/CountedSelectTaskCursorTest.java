@@ -244,4 +244,60 @@ final class CountedSelectTaskCursorTest {
         }
         System.out.println("LATE_PROJECTION_FAILURE_PASS rounds=128");
     }
+
+    @Test void cancelDuringProjectionDoesNotPublishDoneBeforePhysicalExit() throws Exception {
+        try (var scheduler = new OresScheduler(2)) {
+            for (int round=0; round<32; round++) {
+                var channel = new ChannelRuntime.Channel<Long>(2);
+                var peer = new OresFuture<Long>();
+                assertTrue(channel.tryWrite(7L)); assertTrue(channel.tryWrite(9L));
+                var entered = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                var selected = new AtomicReference<CountedSelectReadCursor>();
+                var exits = new java.util.concurrent.atomic.AtomicInteger();
+                var task = scheduler.startTracked(resume -> {
+                    if (resume.initial()) {
+                        var cursor = CountedSelectReadCursor.taskOwnedOrdered(1,
+                            List.of(ChannelRuntime.read(channel),ChannelRuntime.await(peer)),
+                            ChannelRuntime.SelectPolicy.PRIORITY);
+                        cursor.setTaskArmProjections(List.of(value -> {
+                            entered.countDown();
+                            boolean interrupted = false;
+                            try {
+                                for (;;) {
+                                    try {
+                                        if (!release.await(5, TimeUnit.SECONDS))
+                                            throw new AssertionError("projection release timeout");
+                                        break;
+                                    } catch (InterruptedException e) { interrupted = true; }
+                                }
+                                return value;
+                            } finally {
+                                exits.incrementAndGet();
+                                if (interrupted) Thread.currentThread().interrupt();
+                            }
+                        }, value -> { throw new AssertionError("loser projection"); }));
+                        selected.set(cursor);
+                        return OresScheduler.await(cursor.beginTaskRound());
+                    }
+                    assertTrue(selected.get().retireRound());
+                    return OresScheduler.done(42);
+                });
+                try {
+                    assertTrue(entered.await(5,TimeUnit.SECONDS));
+                    assertTrue(task.cancel());
+                    assertFalse(task.getDone().isDone(), "physical projection still running");
+                    assertEquals(0,exits.get());
+                    assertEquals(0,channel.pendingRegistrations());
+                    assertEquals(0,peer.pendingRuntimeWaiterCount());
+                    assertFalse(peer.isDone());
+                } finally { release.countDown(); }
+                assertInstanceOf(TaskHandle.Cancelled.class,task.getDone().get(5,TimeUnit.SECONDS));
+                assertEquals(1,exits.get());
+                assertEquals(9L,channel.tryRead().orElseThrow());
+                assertTrue(peer.completeFromRuntime(42L));
+            }
+        }
+        System.out.println("COUNTED_CANCEL_PROJECTION_PASS rounds=32");
+    }
 }

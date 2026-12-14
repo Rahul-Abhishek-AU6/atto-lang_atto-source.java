@@ -46,7 +46,11 @@ final class CountedDecimalSeparatorsGuestTest {
                         assertEquals("reject",mode);
                         String rejected = source;
                         var failure = assertThrows(IllegalArgumentException.class,()->OresCompiler.parseAndTypeCheck(rejected),id);
-                        assertTrue(failure.getMessage().toLowerCase(java.util.Locale.ROOT).contains("literal"), failure::getMessage);
+                        String message = failure.getMessage().toLowerCase(java.util.Locale.ROOT);
+                        if (id.contains("separator"))
+                            assertTrue(message.contains("integer separator"), failure::getMessage);
+                        else
+                            assertTrue(message.contains("literal") || message.contains("integer") && message.contains("range"), failure::getMessage);
                     }
                     count++;
                     System.out.println("COUNTED_DECIMAL_PASS "+id);

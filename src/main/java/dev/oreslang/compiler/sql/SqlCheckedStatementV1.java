@@ -68,13 +68,18 @@ public final class SqlCheckedStatementV1 {
 
     /** The trusted owner supplies the connection and enforces authority, transaction and lifetime. */
     public PreparedStatement prepare(Connection connection, Map<String, ?> arguments) throws SQLException {
-        var plan = SqlBindingPlanV1.of(positions, arguments);
+        var plan = SqlBindingPlanV1.of(positions, snapshotArguments(arguments));
         PreparedStatement statement = Objects.requireNonNull(connection).prepareStatement(query.sql());
         try {
             plan.bind(statement);
             return statement;
         } catch (SQLException | RuntimeException | Error failure) {
-            try { statement.close(); } catch (SQLException | RuntimeException closeFailure) { failure.addSuppressed(closeFailure); }
+            try { statement.close(); }
+            catch (SQLException | RuntimeException | Error closeFailure) {
+                // A driver may reuse the same throwable for bind and close.
+                // Self-suppression would mask the original binding failure.
+                if (closeFailure != failure) failure.addSuppressed(closeFailure);
+            }
             throw failure;
         }
     }

@@ -46,6 +46,61 @@ final class PolicyReadProbeTest {
         assertThrows(IllegalArgumentException.class,()->p.tryRead(0));
         assertEquals(1,c.size());assertEquals(0,c.pendingRegistrations());
     }
+    @Test void competingOnceActivationsKeepLosingCredit() throws Exception {
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int race=0; race<128; race++) {
+                var channel = new ChannelRuntime.Channel<Long>(2);
+                assertTrue(channel.tryWrite(41L));
+                var ready = new java.util.concurrent.CountDownLatch(2);
+                var start = new java.util.concurrent.CountDownLatch(1);
+                var done = new java.util.concurrent.CountDownLatch(2);
+                var again = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.Callable<List<ChannelRuntime.PolicyReadProbe.Outcome>> drive = () -> {
+                    var probe = new ChannelRuntime.PolicyReadProbe(List.of(arm(channel,config(0,0,1))));
+                    ready.countDown();
+                    if (!start.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("start timeout");
+                    var first = probe.tryRead(0);
+                    done.countDown();
+                    if (!again.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("second read timeout");
+                    return List.of(first,probe.tryRead(1));
+                };
+                var a = executor.submit(drive);
+                var b = executor.submit(drive);
+                try {
+                    assertTrue(ready.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                    start.countDown();
+                    assertTrue(done.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                    assertEquals(0,channel.size());
+                    assertTrue(channel.tryWrite(42L));
+                } finally {
+                    start.countDown(); again.countDown();
+                }
+                var results = List.of(a.get(5,java.util.concurrent.TimeUnit.SECONDS),
+                                      b.get(5,java.util.concurrent.TimeUnit.SECONDS));
+                var kind = ChannelRuntime.PolicyReadProbe.Kind.VALUE;
+                int winner = results.get(0).get(0).kind()==kind ? 0 : 1;
+                var won = results.get(winner); var lost = results.get(1-winner);
+                assertEquals(kind,won.get(0).kind());
+                assertEquals(41L,won.get(0).value());
+                assertEquals(ChannelRuntime.PolicyReadProbe.Kind.MISS,lost.get(0).kind());
+                assertEquals(ChannelRuntime.PolicyReadProbe.Kind.EXHAUSTED,won.get(1).kind());
+                assertEquals(kind,lost.get(1).kind());
+                assertEquals(42L,lost.get(1).value());
+                assertEquals(0,channel.size()); assertEquals(0,channel.pendingRegistrations());
+            }
+        } finally { executor.shutdownNow(); }
+    }
+    @Test void gracefulEofRetiresAndLeavesNoRegistration() {
+        var c = new ChannelRuntime.Channel<Long>(2);
+        var p = new ChannelRuntime.PolicyReadProbe(List.of(arm(c,config(0,0,1))));
+        c.close();
+        assertEquals(ChannelRuntime.PolicyReadProbe.Kind.EOF,p.tryRead(0).kind());
+        assertEquals(ChannelRuntime.PolicyReadProbe.Kind.EXHAUSTED,p.tryRead(0).kind());
+        assertEquals(0,c.pendingRegistrations());
+    }
     @Test void boundedTwoArmOracle() {
         long transitions=0;
         for(int seq=0;seq<7776;seq++){

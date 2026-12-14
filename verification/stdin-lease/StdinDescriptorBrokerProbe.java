@@ -29,6 +29,24 @@ public class StdinDescriptorBrokerProbe {
         throw new AssertionError("pipe did not finish");
     }
 
+    private static void levelWake(){
+        for(boolean first:new boolean[]{false,true})for(int outcome=0;outcome<4;outcome++){
+            var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);var a=g.begin();var p=g.drive();check(g.wakeToken()==null);
+            if(first)check(g.retire(a.token())&&g.wakeToken()==null);
+            byte[] data=outcome==0?new byte[]{88,10}:outcome==3?new byte[]{(byte)255,10}:null;
+            check(g.completeChunk(p.ticket(),data,outcome==2)==ACCEPTED);
+            if(outcome!=2)check(g.wakeToken()==null&&g.drive().action()==PUBLISHED);
+            if(!first)check(g.wakeToken()==null&&g.retire(a.token()));
+            check(g.wakeToken()==a.token()&&g.wakeToken()==a.token());
+            check(g.completeChunk(p.ticket(),null,false)==STALE&&g.wakeToken()==a.token());
+            check(g.dispatch(a.token()).status()==(outcome==0?RECORD:outcome==1?EOF:outcome==2?SOURCE_FAILURE:INVALID_RECORD));
+            check(g.wakeToken()==null&&g.dispatch(a.token()).status()==STALE_LEASE);
+        }
+        var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);var a=g.begin();var p=g.drive();check(g.retire(a.token()));
+        check(g.completeChunk(p.ticket(),new byte[]{88,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED&&g.wakeToken()==a.token());
+        check(g.abandon(a.token())&&g.wakeToken()==null);var b=g.begin();check(b.result().status()==RECORD&&b.result().record().equals("X"));
+        System.out.println("PASS level wake token: terminal callbacks, repeated observation, abandonment");
+    }
     private static void continuationGate(){
         for(boolean retiredFirst:new boolean[]{false,true}){
             var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);
@@ -79,6 +97,7 @@ public class StdinDescriptorBrokerProbe {
     public static void main(String[] args) throws java.io.IOException {
         if(args.length>0){actualPipe();return;}
         continuationGate();
+        levelWake();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {
             var b=new StdinDescriptorBroker(8,16); var a=b.claim(STREAM).token();

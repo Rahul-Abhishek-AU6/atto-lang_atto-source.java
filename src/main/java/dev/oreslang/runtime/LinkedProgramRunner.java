@@ -353,6 +353,10 @@ public final class LinkedProgramRunner {
                 profile, Set.of(), permissions, permissionCheckMode)
                 .out(forwardingStream(java.util.Objects.requireNonNull(out)))
                 .err(forwardingStream(java.util.Objects.requireNonNull(err)));
+        // This explicit host qualification can intentionally use the no-JIT
+        // native interpreter. Build-info still reports that distinction.
+        // Do not suppress other engine diagnostics or guest failures.
+        if (!profile.guestJitAllowed()) builder.option("engine.WarnInterpreterOnly", "false");
         int result;
         try (Context context = builder.build();
              OresLanguage.PrecheckedProgramScope ignored = OresLanguage.openClosedBufferedStdio(id, sourceText)) {

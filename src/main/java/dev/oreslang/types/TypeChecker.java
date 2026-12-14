@@ -8067,9 +8067,7 @@ public final class TypeChecker {
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
                             boolean eligible = exactIntMatchArmValue(value, arm, armEnv);
-                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv))
-                                    && (arm.resultType() == null
-                                        || "int".equals(strictNumericName(arm.resultType())));
+                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
                         }
                         // The arm contributes its checked declared type to the
                         // join, not the pre-ascription expression type.

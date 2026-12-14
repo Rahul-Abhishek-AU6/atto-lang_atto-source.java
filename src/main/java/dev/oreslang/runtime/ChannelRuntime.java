@@ -177,6 +177,92 @@ public final class ChannelRuntime {
         }
     }
 
+    /**
+     * Trusted immediate buffered combination. No retained registration,
+     * rendezvous, actor migration, or suspension. All channels share the
+     * existing coordinator, not a second lock domain.
+     */
+    static final class PolicyCombinationProbe {
+        enum Kind { VALUE, MISS, EXHAUSTED }
+        record Item(int index, long value) { }
+        record Outcome(Kind kind, List<Item> values, long nextTick) { }
+        private final Thread owner = Thread.currentThread();
+        private final List<ReadChannel<Long>> channels;
+        private final int quorum;
+        private final ReadyPolicyState policy;
+        private boolean busy;
+        private long last = -1;
+
+        PolicyCombinationProbe(List<ReadChannel<Long>> input, int quorum,
+                ReadyPolicyState.Config config, int capacity) {
+            channels = List.copyOf(input);
+            if (channels.size() < 2 || channels.size() > 64 || quorum < 1 || quorum > channels.size())
+                throw new IllegalArgumentException("invalid combination arity or quorum");
+            var identities = new java.util.IdentityHashMap<Channel<?>, Boolean>();
+            for (var view : channels) {
+                var channel = view.backingChannel();
+                if (channel.runtimePrivateMailbox || channel.capacity == 0 ||
+                        identities.put(channel, Boolean.TRUE) != null)
+                    throw new IllegalArgumentException("distinct buffered select channels required");
+            }
+            this.quorum = quorum;
+            policy = new ReadyPolicyState(config, capacity);
+            if (policy.probe(0) == ReadyPolicyState.Decision.INVALID)
+                throw new IllegalArgumentException("invalid policy descriptor");
+        }
+
+        Outcome tryRead(long now) {
+            if (Thread.currentThread() != owner || busy)
+                throw new IllegalStateException("combination requires serialized owner");
+            if (now < 0 || now < last)
+                throw new IllegalArgumentException("invalid or backward policy clock");
+            busy = true;
+            last = now;
+            try (var publication = new DeferredCommit()) {
+                COORDINATOR.lock();
+                try {
+                    var deadline = policy.nextEligible(now);
+                    switch (deadline.kind()) {
+                        case INVALID, OUT_OF_RANGE ->
+                            throw new IllegalArgumentException("policy deadline " + deadline.kind());
+                        case EXHAUSTED -> { return new Outcome(Kind.EXHAUSTED, List.of(), -1); }
+                        case FUTURE -> { return new Outcome(Kind.MISS, List.of(), deadline.tick()); }
+                        case READY -> { }
+                    }
+                    var values = new ArrayList<Item>(quorum);
+                    int possible = 0;
+                    for (int i = 0; i < channels.size(); i++) {
+                        var channel = channels.get(i).backingChannel();
+                        // Exceptional terminal endpoints fail closed before any
+                        // mutation; normal closed-empty endpoints supply no value.
+                        if (channel.buffer.isEmpty() && channel.closed && channel.closeCause != null)
+                            throw channel.closedFailure();
+                        if (!channel.buffer.isEmpty() || !channel.closed) possible++;
+                        if (!channel.buffer.isEmpty() && values.size() < quorum)
+                            values.add(new Item(i, channel.buffer.getFirst()));
+                    }
+                    if (values.size() != quorum)
+                        return new Outcome(possible < quorum ? Kind.EXHAUSTED : Kind.MISS, List.of(), -1);
+                    // Construct the result before any endpoint is consumed.
+                    var outcome = new Outcome(Kind.VALUE, List.copyOf(values), -1);
+                    for (var item : outcome.values())
+                        channels.get(item.index()).backingChannel().buffer.removeFirst();
+                    // Same private policy and clock, under the coordinator.
+                    if (!policy.tryCommit(now, true))
+                        throw new IllegalStateException("combination policy invariant");
+                    // Newly freed buffer slots may admit already-pending writers.
+                    // Existing pump performs admission; publication is outside lock.
+                    pumpLocked(publication.completions);
+                    return outcome;
+                } finally {
+                    COORDINATOR.unlock();
+                }
+            } finally {
+                busy = false;
+            }
+        }
+    }
+
     public enum SelectPolicy {
         /** Deterministic rotating fairness on a reusable SelectSet. */
         FAIR,

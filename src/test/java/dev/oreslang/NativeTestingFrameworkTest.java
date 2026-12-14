@@ -107,6 +107,25 @@ final class NativeTestingFrameworkTest {
         assertEquals("CALLBACK_OK", run(indirect));
     }
 
+    @Test
+    void qualifiedRecursiveModuleResultIsNotAnInternalFuture(
+            @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+        Path entry = directory.resolve("qualified-recursive.atto");
+        java.nio.file.Files.writeString(entry, """
+                define module math as
+                  pub fnc factorial(int n): int {
+                    return n eq 0 ? 1 : n * factorial(n - 1);
+                  }
+                end
+                pub routine main(): void {
+                  val int value = math.factorial(5);
+                  stdio.stdout.write(value);
+                  return;
+                }
+                """);
+        assertEquals("120", run(entry));
+    }
+
     private static String run(Path entry) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         LinkedProgramRunner.run(

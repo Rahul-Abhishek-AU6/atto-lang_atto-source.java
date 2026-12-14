@@ -28,8 +28,57 @@ public class StdinDescriptorBrokerProbe {
         }
         throw new AssertionError("pipe did not finish");
     }
+
+    private static void continuationGate(){
+        for(boolean retiredFirst:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);
+            var foreign=new StdinDescriptorBroker.StdinReadContinuation(8,8);
+            var a=g.begin();var l=a.token();var p=g.drive();
+            check(a.result().status()==PENDING&&p.action()==READ_CHUNK);
+            var other=foreign.begin().token();check(!g.retire(other)&&g.dispatch(other).status()==STALE_LEASE);
+            check(g.begin().result().status()==READ_BUSY);
+            if(retiredFirst)check(g.retire(l)&&g.dispatch(l).status()==PENDING);
+            check(g.completeChunk(p.ticket(),new byte[]{65,10,66,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+            if(!retiredFirst)check(g.dispatch(l).status()==PENDING&&g.retire(l));
+            var r=g.dispatch(l);check(r.status()==RECORD&&r.record().equals("A"));
+            check(g.dispatch(l).status()==STALE_LEASE&&!g.retire(l));
+            var b=g.begin();check(b.result().status()==PENDING&&g.drive().action()==PUBLISHED&&g.retire(b.token()));
+            r=g.dispatch(b.token());check(r.status()==RECORD&&r.record().equals("B"));
+            var e=g.begin();var q=g.drive();check(q.action()==READ_CHUNK&&g.retire(e.token()));
+            check(g.completeChunk(q.ticket(),null,false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+            check(g.dispatch(e.token()).status()==EOF&&g.begin().result().status()==EOF);
+        }
+        for(boolean published:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);var a=g.begin();var p=g.drive();
+            if(published)check(g.completeChunk(p.ticket(),new byte[]{88,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+            check(g.abandon(a.token())&&g.dispatch(a.token()).status()==STALE_LEASE);
+            check(g.begin().result().status()==READ_BUSY&&g.retire(a.token()));
+            var b=g.begin();
+            if(published)check(b.result().status()==RECORD&&b.result().record().equals("X"));
+            else{
+                check(b.result().status()==PENDING&&g.drive().action()==IDLE);
+                check(g.completeChunk(p.ticket(),new byte[]{88,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+                check(g.retire(b.token()));var r=g.dispatch(b.token());check(r.status()==RECORD&&r.record().equals("X"));
+            }
+        }
+        for(boolean carrierFirst:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);var a=g.begin();var p=g.drive();g.revoke();
+            check(!g.quiescent()&&g.dispatch(a.token()).status()==STALE_LEASE);
+            if(carrierFirst)check(g.retire(a.token())&&!g.quiescent());
+            check(g.completeChunk(p.ticket(),new byte[]{65},false)==ACCEPTED);
+            if(!carrierFirst)check(!g.quiescent()&&g.retire(a.token()));
+            check(g.quiescent()&&g.begin().result().status()==REVOKED);
+        }
+        var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);var a=g.begin();var p=g.drive();
+        check(g.retire(a.token())&&g.completeChunk(p.ticket(),null,true)==ACCEPTED);
+        check(g.dispatch(a.token()).status()==SOURCE_FAILURE&&g.dispatch(a.token()).status()==STALE_LEASE);
+        check(g.begin().result().status()==SOURCE_FAILURE);
+        System.out.println("PASS continuation gate: both orders, cross/stale token, abandonment, EOF, transport failure, revoke");
+    }
+
     public static void main(String[] args) throws java.io.IOException {
         if(args.length>0){actualPipe();return;}
+        continuationGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {
             var b=new StdinDescriptorBroker(8,16); var a=b.claim(STREAM).token();

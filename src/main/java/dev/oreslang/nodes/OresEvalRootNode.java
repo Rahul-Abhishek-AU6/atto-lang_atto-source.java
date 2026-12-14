@@ -6836,10 +6836,16 @@ public final class OresEvalRootNode extends RootNode {
                         }
                         requireOne(args, "buffered stdio");
                         String text = requireString(args.getFirst(), "buffered stdio");
-                        boolean stderr = output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_WRITE
-                                || output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_LINE;
-                        boolean line = output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDOUT_LINE
-                                || output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_LINE;
+                        // The closed JVM profile has no dedicated metadata binding.
+                        // Route metadata to the same physical stderr admission queue.
+                        boolean stderr = switch (output) {
+                            case STDERR_WRITE, STDERR_LINE, STDMETA_WRITE, STDMETA_LINE -> true;
+                            case STDOUT_WRITE, STDOUT_LINE -> false;
+                        };
+                        boolean line = switch (output) {
+                            case STDOUT_LINE, STDERR_LINE, STDMETA_LINE -> true;
+                            case STDOUT_WRITE, STDERR_WRITE, STDMETA_WRITE -> false;
+                        };
                         step = context.prepareBufferedStdio(stderr, line ? text + "\n" : text);
                     } catch (RuntimeException | Error invalid) {
                         continuation.accept(owner, null, invalid);

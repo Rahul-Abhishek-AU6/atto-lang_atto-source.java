@@ -12590,11 +12590,10 @@ public final class Parser {
                 if (!check(COMMA) && !check(terminator)) {
                     throw error(peek(), "named argument shorthand requires a single identifier");
                 }
-                if (!seenLabels.add(name)) {
-                    throw error(nameToken, "duplicate named argument '" + name + "'");
-                }
+                // A Pair may contribute a different key; lexical duplicate
+                // checks would be premature until the typed binder resolves it.
                 namedStarted = true;
-                args.add(new Ast.NamedArgExpr(name, new Ast.NameExpr(name)));
+                args.add(new Ast.NamedArgExpr(name, new Ast.NameExpr(name), true));
                 continue;
             }
             if (check(IDENT) && (checkNext(COLON) || (canonicalAttoSource && checkNext(EQUAL)))) {

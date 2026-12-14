@@ -1402,7 +1402,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private TailInvokable tailCallable(Invokable callable) {
-            return new TailCallable(this, callable, true);
+            return new TailCallable(this, callable, true, false);
         }
 
         private TailInvokable namedFunctionValue(Ast.FunctionDecl fn) {
@@ -1410,7 +1410,7 @@ public final class OresEvalRootNode extends RootNode {
             // Only the internal task result of a non-Future source function
             // uses the existing source-continuation delivery path.
             return new TailCallable(this, args -> callFunctionRaw(fn, objectArguments(args)),
-                    fn.async() || fn.returnType().name().equals("Future"));
+                    fn.async() || fn.returnType().name().equals("Future"), true);
         }
 
         private Runnable actorEndCleanup(List<Object> args) {
@@ -3348,8 +3348,15 @@ public final class OresEvalRootNode extends RootNode {
                                                 target,
                                                 seen));
                     }
+                    // An unresolved name can be a local or formal first-class
+                    // callable. Its body may belong to a different code unit.
+                    // Without a checked direct target we cannot prove that
+                    // invoking it stays on the synchronous evaluator path.
+                    // This is a scheduling decision, not a source-level
+                    // async effect or an implicit await of a declared Future.
+                    return true;
                 }
-                return false;
+                return true;
             }
             if (expr instanceof Ast.TrapExpr trapped) {
                 return expressionContainsPotentialSuspension(trapped.expression(), seen);
@@ -7117,10 +7124,17 @@ public final class OresEvalRootNode extends RootNode {
                                     }
                                     Invocation invocation =
                                             invokableInvocation(invokable, values);
+                                    // Reified named source functions carry the
+                                    // declared Future boundary; preserve the
+                                    // existing behavior for untyped lambdas.
+                                    boolean declaredFuture =
+                                            invokable instanceof TailCallable callable
+                                                    && callable.declaredFuture()
+                                                    && callable.namedSource();
                                     completeSourceInvocation(
                                             t2,
                                             invocation,
-                                            false,
+                                            declaredFuture,
                                             env,
                                             continuation,
                                             tail);
@@ -15069,7 +15083,7 @@ public final class OresEvalRootNode extends RootNode {
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
 
-    private record TailCallable(Evaluator owner, Invokable delegate, boolean declaredFuture) implements TailInvokable {
+    private record TailCallable(Evaluator owner, Invokable delegate, boolean declaredFuture, boolean namedSource) implements TailInvokable {
         @Override public Object call(List<Object> arguments) {
             return delegate.call(arguments);
         }

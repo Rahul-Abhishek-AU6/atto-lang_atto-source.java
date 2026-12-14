@@ -36,7 +36,8 @@ public final class StdinDescriptorBroker {
     }
     private Drive publish(StdinByteFramer.Status status) {
         switch(status) {
-            case RECORD -> { finishRecord(frame.record(),false); frame.acknowledge(); }
+            case RECORD -> { finishRecord(frame.record(),false); frame.acknowledge();
+                if (!host.accounting().staged()) { clearTail(); frame=null; } }
             case EOF -> finishRecord(null,false);
             default -> { clearTail(); finishRecord(null,true); frame=null; }
         }

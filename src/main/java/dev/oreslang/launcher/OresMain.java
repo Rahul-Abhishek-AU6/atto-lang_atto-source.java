@@ -85,6 +85,28 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        if (java.util.Arrays.asList(args).contains("--venv-compiler-facts-v1")) {
+            if (args.length != 1) throw new UsageException("--venv-compiler-facts-v1 must be used alone");
+            // JVM properties are diagnostic hints, not authenticated hardware facts.
+            String arch = switch (System.getProperty("os.arch", "")) {
+                case "amd64", "x86_64" -> "x86_64";
+                case "aarch64", "arm64" -> "aarch64";
+                case "x86", "i386" -> "x86";
+                default -> "unknown";
+            };
+            String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+            String os = osName.equals("linux") ? "linux" : osName.startsWith("windows") ? "windows" :
+                    osName.equals("mac os x") ? "macos" : "unknown";
+            String version = OresMain.class.getPackage().getImplementationVersion();
+            if (version == null || !version.matches("[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}"))
+                version = "unverified";
+            String report = "atto-compiler-facts-v1\nbackend=java\nversion=" + version
+                    + "\ncompiler_host_arch=" + arch + "\ncompiler_host_os=" + os
+                    + "\noutput_family=java-truffle-host\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n";
+            System.out.writeBytes(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
         if (args.length > 0 && args[0].equals("--index-dependency-evidence-v1")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-dependency-evidence-v1 source.atto logical/unit/path");
@@ -101,6 +123,17 @@ public final class OresMain {
                 return 1;
             }
             System.out.writeBytes(bundle.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
+        if (args.length > 0 && args[0].equals("--index-cfg-v1")) {
+            if (args.length != 3 || args[1].startsWith("-") || !args[1].endsWith(".atto"))
+                throw new UsageException("usage: --index-cfg-v1 source.atto logical/unit/path.atto");
+            Path input = Path.of(args[1]);
+            if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new UsageException("index CFG requires a regular .atto source");
+            String cfg = dev.oreslang.compiler.AttoIndexCfgV1.emit(readBoundedOresSource(input), args[2]);
+            System.out.writeBytes((cfg + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             System.out.flush();
             return System.out.checkError() ? 1 : 0;
         }
@@ -172,6 +205,8 @@ public final class OresMain {
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
+        boolean strictStandaloneAtto = false;
+        boolean qualifyClosedBufferedStdio = false;
         boolean checkOnly = false;
         boolean analyzeOnly = false;
         boolean buildAnalysis = false;
@@ -193,6 +228,8 @@ public final class OresMain {
         for (String arg : args) {
             try {
                 if (arg.equals("--strict-isolate")) strict = true;
+                else if (arg.equals("--strict-atto-standalone")) strictStandaloneAtto = true;
+                else if (arg.equals("--qualify-closed-buffered-stdio-v1")) qualifyClosedBufferedStdio = true;
                 else if (arg.equals("--check")) checkOnly = true;
                 else if (arg.equals("--analyze")) analyzeOnly = true;
                 else if (arg.equals("--core-perf")) corePerf = true;
@@ -288,6 +325,14 @@ public final class OresMain {
             }
         }
 
+        if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
+                || buildAnalysis || filename == null || !filename.endsWith(".atto")
+                || !allowedHostClasses.isEmpty())) {
+            throw new UsageException("--qualify-closed-buffered-stdio-v1 requires an explicit standalone .atto execution without other analysis profiles or host imports");
+        }
+        if (strictStandaloneAtto && (analyzeOnly || buildAnalysis)) {
+            throw new UsageException("--strict-atto-standalone supports execution and --check only");
+        }
         // Report mutually exclusive CLI flags before opening/discovering a file.
         // An invalid invocation is status 2 even when the source path is absent.
         if ((checkOnly && buildAnalysis) || (analyzeOnly && (checkOnly || buildAnalysis))) {
@@ -345,8 +390,11 @@ public final class OresMain {
         }
         if (!Files.isRegularFile(path)) throw new IllegalArgumentException("not a file: " + path);
 
-        String directOresSource = isGuestSourceFile(filename) ? readBoundedOresSource(path) : null;
-        if (directOresSource != null) {
+        if (strictStandaloneAtto && !filename.endsWith(".atto")) {
+            throw new UsageException("--strict-atto-standalone requires .atto source");
+        }
+        String directOresSource = !strictStandaloneAtto && isGuestSourceFile(filename) ? readBoundedOresSource(path) : null;
+        if (directOresSource != null && !strictStandaloneAtto) {
             formatSyntaxWarnings(path, directOresSource).forEach(System.err::println);
             formatSelectReturnWarnings(path, directOresSource).forEach(System.err::println);
         }
@@ -449,7 +497,7 @@ public final class OresMain {
                         path,
                         System.getenv(),
                         policy,
-                        permissionCheckMode);
+                        permissionCheckMode, strictStandaloneAtto);
             } catch (Exception error) {
                 System.err.println(formatCheckDiagnostic(path, error));
                 return 1;
@@ -458,6 +506,16 @@ public final class OresMain {
         }
 
         ExecutionProfile profile = ExecutionProfile.parse(mode, platform);
+        if (qualifyClosedBufferedStdio) {
+            return LinkedProgramRunner.qualifyClosedBufferedStdio(path, directOresSource, policy,
+                    permissions, permissionCheckMode, profile, System.out, System.err);
+        }
+        if (strictStandaloneAtto) {
+            return LinkedProgramRunner.runStrictStandaloneAtto(
+                    path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
+                    System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
+                            ? System.in : null, System.out, System.err).exitStatus();
+        }
         int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                 ? LinkedProgramRunner.runWithInput(
                         path, policy, permissions, permissionCheckMode, profile,
@@ -579,7 +637,8 @@ public final class OresMain {
                         + "[--allow-ffi[=PATH,...]] [--deny-ffi[=PATH,...]] "
                         + "[--allow-import[=PATH,...]] [--deny-import[=PATH,...]] "
                         + "[--no-prompt] [--define=name=value ...] [--entry=symbol ...] [--reachability-report=FILE] "
-                        + "[--strict-isolate] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
+                        + "[--strict-isolate] [--strict-atto-standalone] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
+                        + "[--qualify-closed-buffered-stdio-v1] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "

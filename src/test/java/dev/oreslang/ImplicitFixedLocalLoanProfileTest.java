@@ -55,7 +55,19 @@ final class ImplicitFixedLocalLoanProfileTest {
         var failure = assertThrows(IllegalArgumentException.class, () ->
             OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(CLASS+
                 "fnc bad(): Cell { const Cell v = new Cell(); const Cell y = v; return y; } pub fnc main(): int { return 0; }"));
-        assertTrue(failure.getMessage().contains("borrow") || failure.getMessage().contains("E_LIFETIME"),failure::getMessage);
+        assertTrue(failure.getMessage().contains("E_LIFETIME") && failure.getMessage().contains("escape"),failure::getMessage);
+    }
+    @Test void borrowedReturnCannotOutliveLocalOwner() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(CLASS+
+                "fnc bad(): Borrow<Cell> { const Cell v = new Cell(); const Cell y = v; return y; } pub fnc main(): int { return 0; }"));
+        assertTrue(failure.getMessage().contains("E_LIFETIME") && failure.getMessage().contains("escape"),failure::getMessage);
+    }
+    @Test void explicitSharedLoanCannotAcquireMutableBinding() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(program(
+                "const mut Cell v = new Cell(); const mut Cell y = borrow! v; y.number = 42; return y.number;")));
+        assertTrue(failure.getMessage().contains("E_BORROW"),failure::getMessage);
     }
     @Test void unsupportedControlFlowAndCallsFailClosed() {
         for(String body: new String[]{

@@ -117,6 +117,10 @@ final class ImplicitLocalLoanProfileV1 {
                         throw unsupported("explicit local class operation required");
                     referent = locals.get(name.name()).referent();
                     loan = op.operation().equals("borrow");
+                    if (loan && (binding.kind() == Ast.BindingKind.LET
+                            || binding.kind() == Ast.BindingKind.CONST && binding.mutableReferent()
+                            || declared != null && declared.isBorrow() && declared.mutableBorrow()))
+                        throw new IllegalArgumentException("Atto ownership error: E_BORROW: explicit shared loan cannot acquire mutable or rebindable authority");
                     Ast.TypeRef target = loan && declared != null && declared.isBorrow()
                             ? declared.borrowedTarget() : declared;
                     if (target != null && !target.equals(referent))
@@ -139,6 +143,8 @@ final class ImplicitLocalLoanProfileV1 {
                 // Preserve owned-return checking for a direct class alias.
                 if (returned.value() instanceof Ast.NameExpr name && locals.containsKey(name.name())
                         && nominal(locals.get(name.name()).referent())) {
+                    if (locals.get(name.name()).loan())
+                        throw new IllegalArgumentException("Atto ownership error: E_LIFETIME: local borrowed value cannot escape its owner through return");
                     result.add(statement);
                 } else {
                     scalarExpression(returned.value(), locals, depth+1);

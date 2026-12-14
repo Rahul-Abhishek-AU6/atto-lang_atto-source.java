@@ -172,6 +172,11 @@ public final class OwnershipChecker {
     /** Check-only lane: no Task capability admission is published. */
     static void checkCanonicalStdoutOnly(Ast.Program program, Map<Ast.BindingStmt, String> aliases,
                                         Set<Ast.CallExpr> typedSites) {
+        checkCanonicalStdoutOnly(program, aliases, typedSites, false);
+    }
+
+    static void checkCanonicalStdoutOnly(Ast.Program program, Map<Ast.BindingStmt, String> aliases,
+                                        Set<Ast.CallExpr> typedSites, boolean publishClosedProfile) {
         OwnershipChecker checker = new OwnershipChecker(program, aliases);
         checker.typedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         checker.typedParkingSites.addAll(java.util.Objects.requireNonNull(typedSites));
@@ -179,6 +184,7 @@ public final class OwnershipChecker {
         if (checker.visitedTypedParkingSites.size() != checker.typedParkingSites.size()) {
             throw error(E_LOAN_SUSPEND, "unvisited typed stdout runtime-parking site; ownership proof incomplete");
         }
+        if (publishClosedProfile) checker.publishTaskAdmissions();
     }
 
     /** Called only after TypeChecker has proved which short forms create aliases. */

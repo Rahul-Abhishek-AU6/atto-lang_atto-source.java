@@ -84,6 +84,7 @@ public final class OresEvalRootNode extends RootNode {
     private final boolean checkedI64Arithmetic;
     /** Ownership epoch captured when this executable root is created. */
     private final long taskAdmissionEpoch;
+    private final dev.oreslang.types.TypeChecker.BufferedStdioParkingProof bufferedStdioProof;
     private volatile Evaluator evaluator;
 
     public OresEvalRootNode(OresLanguage language, Ast.Program program) {
@@ -96,7 +97,18 @@ public final class OresEvalRootNode extends RootNode {
 
     public OresEvalRootNode(OresLanguage language, Ast.Program program, String codeUnitId,
                             boolean checkedI64Arithmetic) {
+        this(language, program, codeUnitId, checkedI64Arithmetic, null);
+    }
+
+    public OresEvalRootNode(OresLanguage language, Ast.Program program, String codeUnitId,
+                            boolean checkedI64Arithmetic,
+                            dev.oreslang.types.TypeChecker.BufferedStdioParkingProof bufferedStdioProof) {
         super(language);
+        if (bufferedStdioProof != null && (!bufferedStdioProof.closedExecutable()
+                || bufferedStdioProof.program() != program)) {
+            throw new SecurityException("closed buffered stdio proof/program mismatch");
+        }
+        this.bufferedStdioProof = bufferedStdioProof;
         this.program = Objects.requireNonNull(program, "checked Oreslang program");
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
@@ -223,7 +235,8 @@ public final class OresEvalRootNode extends RootNode {
                                 context,
                                 codeUnitId,
                                 taskAdmissionEpoch,
-                                checkedI64Arithmetic);
+                                checkedI64Arithmetic,
+                                bufferedStdioProof);
             }
             return current;
         }
@@ -375,6 +388,7 @@ public final class OresEvalRootNode extends RootNode {
         private final String codeUnitId;
         private final long taskAdmissionEpoch;
         private final boolean checkedI64Arithmetic;
+        private final dev.oreslang.types.TypeChecker.BufferedStdioParkingProof bufferedStdioProof;
         private final AtomicLong nextTaskLaunchId = new AtomicLong();
         // Actor carriers may enter the same evaluator concurrently. The
         // identity map only retains call nodes already owned by this program.
@@ -493,7 +507,9 @@ public final class OresEvalRootNode extends RootNode {
                 OresContext context,
                 String codeUnitId,
                 long taskAdmissionEpoch,
-                boolean checkedI64Arithmetic) {
+                boolean checkedI64Arithmetic,
+                dev.oreslang.types.TypeChecker.BufferedStdioParkingProof bufferedStdioProof) {
+            this.bufferedStdioProof = bufferedStdioProof;
             this.program = program;
             this.checkedI64Arithmetic = checkedI64Arithmetic;
             this.context = context;
@@ -3292,6 +3308,7 @@ public final class OresEvalRootNode extends RootNode {
                 return expressionContainsPotentialSuspension(named.value(), seen);
             }
             if (expr instanceof Ast.CallExpr call) {
+                if (bufferedStdioProof != null && bufferedStdioProof.site(program, call) != null) return true;
                 for (Ast.Expr argument : call.arguments()) {
                     if (expressionContainsPotentialSuspension(argument, seen)) return true;
                 }
@@ -6804,6 +6821,39 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.CallExpr call,
                 Env env,
                 SourceValueCont continuation) {
+            var output = bufferedStdioProof == null ? null : bufferedStdioProof.site(program, call);
+            if (output != null) {
+                evalSuspendableArguments(task, call.arguments(), env, (owner, args, failure) -> {
+                    if (failure != null) {
+                        continuation.accept(owner, null, failure);
+                        return;
+                    }
+                    OresScheduler.Step<Object> step;
+                    try {
+                        if (owner.nextStep != null || owner.awaitingContinuation != null
+                                || env.hasLiveMutexGuards()) {
+                            throw new IllegalStateException("invalid buffered stdio continuation boundary");
+                        }
+                        requireOne(args, "buffered stdio");
+                        String text = requireString(args.getFirst(), "buffered stdio");
+                        boolean stderr = output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_WRITE
+                                || output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_LINE;
+                        boolean line = output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDOUT_LINE
+                                || output == dev.oreslang.types.TypeChecker.BufferedStdioSite.STDERR_LINE;
+                        step = context.prepareBufferedStdio(stderr, line ? text + "\n" : text);
+                    } catch (RuntimeException | Error invalid) {
+                        continuation.accept(owner, null, invalid);
+                        return;
+                    }
+                    if (step == null) {
+                        owner.dispatchImmediateSourceCallback(() -> continuation.accept(owner, null, null));
+                    } else {
+                        owner.awaitingContinuation = continuation;
+                        owner.nextStep = step;
+                    }
+                });
+                return;
+            }
             // Claim a tail-position mark only for this exact call (not for
             // calls nested in its arguments): its heap frame inherits the
             // caller's logical depth instead of adding one.
@@ -7045,7 +7095,8 @@ public final class OresEvalRootNode extends RootNode {
                                 // logical execution*, not a new Task/Future.
                                 // Keep its live source continuation in the
                                 // caller's heap-owned SourceTask across await.
-                                if (direct.suspends()
+                                if ((direct.suspends() || bufferedStdioProof != null
+                                        && functionContainsPotentialSuspension(direct))
                                         && direct.actorKind() == Ast.ActorKind.NONE) {
                                     runInlineSuspendsFunction(
                                             t, direct, values, continuation);

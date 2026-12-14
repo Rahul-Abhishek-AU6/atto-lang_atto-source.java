@@ -165,6 +165,15 @@ final class TypedDefaultSelectGuestTest {
                 """));
     }
 
+    @Test void canonicalBracketIndexDoesNotAuthorizeMoveOnlyElementConsumption() {
+        for (String collection : new String[]{"Array", "List"}) {
+            String source = "fnc consume("+collection+"[Bytes] input): Bytes { return input[0]; }";
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(source), source);
+            assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
+        }
+    }
+
     @Test void explicitAwaitUsesTypedResultWithoutContextualFutureAnnotation() throws Exception {
         assertEquals("42",run("""
                 pub async fnc main(): void {

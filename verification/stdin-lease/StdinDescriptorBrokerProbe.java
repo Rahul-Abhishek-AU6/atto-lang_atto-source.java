@@ -190,6 +190,51 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit");
     }
 
+
+    private static void heldSelectTwoDescriptorLoserRetirement(){
+        for(int outcome=0;outcome<4;outcome++)for(boolean retireFirst:new boolean[]{false,true}){
+            var winner=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
+            var loser=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
+            var wl=winner.open();var ll=loser.open();
+            var w=winner.reserveNext(wl.token());var old=loser.reserveNext(ll.token());
+            check(w.result().status()==PENDING&&old.result().status()==PENDING);
+            var wp=winner.drive();var lp=loser.drive();
+            check(wp.action()==READ_CHUNK&&lp.action()==READ_CHUNK);
+            check(loser.completeChunk(wp.ticket(),null,false)==STALE);
+            check(winner.dispatch(old.token()).status()==STALE_LEASE);
+            check(winner.retire(w.token()));
+            check(winner.completeChunk(wp.ticket(),new byte[]{87,10},false)==ACCEPTED&&winner.drive().action()==PUBLISHED);
+            check(winner.dispatch(w.token()).record().equals("W"));
+            check(loser.abandon(old.token())&&loser.dispatch(old.token()).status()==STALE_LEASE);
+            check(loser.reserveNext(ll.token()).result().status()==READ_BUSY);
+            byte[] bytes=outcome==0?new byte[]{88,10}:outcome==3?new byte[]{(byte)255,10}:null;
+            if(retireFirst)check(loser.retire(old.token()));
+            else{check(loser.completeChunk(lp.ticket(),bytes,outcome==2)==ACCEPTED);check(loser.drive().action()==IDLE);
+                check(loser.reserveNext(ll.token()).result().status()==READ_BUSY&&loser.retire(old.token()));}
+            var next=loser.reserveNext(ll.token());check(next.result().status()==PENDING&&next.token()!=old.token());
+            if(retireFirst){check(loser.drive().action()==IDLE);check(loser.completeChunk(lp.ticket(),bytes,outcome==2)==ACCEPTED);}
+            check(loser.wakeToken()==null&&loser.dispatch(next.token()).status()==PENDING);
+            check(!loser.retire(old.token())&&!loser.abandon(old.token()));
+            if(outcome!=2)check(loser.drive().action()==PUBLISHED);
+            check(loser.retire(next.token())&&loser.wakeToken()==next.token());
+            var result=loser.dispatch(next.token());
+            check(result.status()==(outcome==0?RECORD:outcome==1?EOF:outcome==2?SOURCE_FAILURE:INVALID_RECORD));
+            if(outcome==0)check(result.record().equals("X"));
+            check(loser.dispatch(next.token()).status()==STALE_LEASE&&loser.completeChunk(lp.ticket(),null,false)==STALE);
+            winner.revoke();loser.revoke();check(winner.quiescent()&&loser.quiescent());
+        }
+        for(boolean carrierFirst:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinStreamContinuation(8,8);var l=g.open();var op=g.reserveNext(l.token());var p=g.drive();
+            check(op.result().status()==PENDING&&p.action()==READ_CHUNK);
+            g.revoke();check(g.dispatch(op.token()).status()==STALE_LEASE&&!g.quiescent());
+            if(carrierFirst){check(g.retire(op.token()));check(!g.quiescent());}
+            check(g.completeChunk(p.ticket(),new byte[]{88,10},false)==ACCEPTED);
+            if(!carrierFirst){check(!g.quiescent());check(g.retire(op.token()));}
+            check(g.quiescent()&&g.open().status()==REVOKED);
+        }
+        System.out.println("PASS held select: eight loser outcome/order cases and two revoke retirement orders");
+    }
+
     private static void persistentStreamGate(){
         var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
         var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
@@ -240,6 +285,7 @@ public class StdinDescriptorBrokerProbe {
         levelWake();
         queuedWakeAuthority();
         heldStreamSelection();
+        heldSelectTwoDescriptorLoserRetirement();
         streamDemandCancellation();
         persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);

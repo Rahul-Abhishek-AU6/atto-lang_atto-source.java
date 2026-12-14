@@ -232,6 +232,20 @@ public final class OresScheduler implements AutoCloseable {
         return new StdioAdmission<>(Objects.requireNonNull(descriptor), Objects.requireNonNull(text));
     }
 
+    /** Trusted lowering boundary. Null means committed on this dispatch;
+     * a nonnull Step transfers admission to the existing scheduler owner.
+     * The caller must return that Step and retain its post-call continuation;
+     * it must never retry an already accepted record. No Future on the fast path.
+     */
+    static <T> Step<T> stdioAdmissionOrImmediate(AsyncStdioLogs descriptor, String text) {
+        requireCurrent();
+        if (currentExecutionContext() == null)
+            throw new IllegalStateException("stdio admission requires an admitted execution");
+        Objects.requireNonNull(descriptor, "descriptor");
+        Objects.requireNonNull(text, "text");
+        return descriptor.tryAdmitImmediate(text) ? null : stdioAdmission(descriptor, text);
+    }
+
     /**
      * Input delivered to a compiler-generated state machine when it starts or
      * resumes after an await.
@@ -1988,6 +2002,13 @@ public final class OresScheduler implements AutoCloseable {
         private void cancelFromFuture() {
             if (task instanceof CleanupAwareTask<?>) {
                 requestCleanupCancellation();
+                // A deferred cancellation can win Future admission after a
+                // terminal publisher sampled the cancellation cause, but before
+                // its ordinary settlement CAS. The latter then fails closed.
+                // Retry publication from the cancellation side as well; the
+                // normal physical retirement and terminal-outcome gates still
+                // apply, and the Future CAS admits only one settlement.
+                publishTerminalIfReady();
                 return;
             }
             detachActiveAwaitRegistration();

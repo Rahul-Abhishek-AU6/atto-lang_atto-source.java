@@ -195,4 +195,53 @@ final class CountedSelectTaskCursorTest {
         }
     }
 
+
+    @Test void lateProjectionFailureDiscardsPrefixAndPreservesPeerSources() throws Exception {
+        try (var scheduler = new OresScheduler(2)) {
+            for (int round = 0; round < 128; round++) {
+                var a = new ChannelRuntime.Channel<Long>(3);
+                var b = new ChannelRuntime.Channel<Long>(2);
+                var f = OresFuture.completed(Long.MIN_VALUE);
+                var pending = new OresFuture<Long>();
+                assertTrue(a.tryWrite(7L)); assertTrue(a.tryWrite(9L)); assertTrue(b.tryWrite(33L));
+                var cursor = new AtomicReference<CountedSelectReadCursor>();
+                var first = new java.util.concurrent.atomic.AtomicInteger();
+                var failed = new java.util.concurrent.atomic.AtomicInteger();
+                var losers = new java.util.concurrent.atomic.AtomicInteger();
+                var error = new ArithmeticException("checked negation overflow");
+                java.util.function.LongUnaryOperator loser = v -> { losers.incrementAndGet(); return v; };
+                var task = scheduler.startTracked(resume -> {
+                    if (resume.initial()) {
+                        var c = CountedSelectReadCursor.taskOwnedOrdered(3,
+                                List.of(ChannelRuntime.read(a),ChannelRuntime.await(f),ChannelRuntime.read(b),
+                                        ChannelRuntime.await(f),ChannelRuntime.await(pending)),ChannelRuntime.SelectPolicy.FAIR);
+                        c.setTaskArmProjections(List.of(v -> { first.incrementAndGet(); return v; }, v -> {
+                            failed.incrementAndGet(); assertEquals(Long.MIN_VALUE,v);
+                            assertEquals(0,a.pendingRegistrations()+b.pendingRegistrations()+f.pendingRuntimeWaiterCount()+pending.pendingRuntimeWaiterCount());
+                            throw error;
+                        },loser,loser,loser));
+                        cursor.set(c);
+                        return OresScheduler.await(c.beginTaskRound());
+                    }
+                    var c = cursor.get();
+                    assertTrue(c.retireRound());
+                    if(c.state()==CountedSelectReadCursor.State.FAILED) {
+                        assertSame(error,c.failure());
+                        assertThrows(IllegalStateException.class,c::result);
+                        assertThrows(IllegalStateException.class,c::beginTaskRound);
+                        return OresScheduler.done(42);
+                    }
+                    assertEquals(CountedSelectReadCursor.State.READY,c.state());
+                    assertThrows(IllegalStateException.class,c::result);
+                    return OresScheduler.await(c.beginTaskRound());
+                });
+                assertEquals(42,task.result().get(5,TimeUnit.SECONDS));
+                assertEquals(1,first.get()); assertEquals(1,failed.get()); assertEquals(0,losers.get());
+                assertEquals(0,a.pendingRegistrations()+b.pendingRegistrations()+f.pendingRuntimeWaiterCount()+pending.pendingRuntimeWaiterCount());
+                assertFalse(pending.isDone()); assertTrue(pending.completeFromRuntime(42L));
+                assertEquals(9L,a.tryRead().orElseThrow()); assertEquals(33L,b.tryRead().orElseThrow());
+            }
+        }
+        System.out.println("LATE_PROJECTION_FAILURE_PASS rounds=128");
+    }
 }

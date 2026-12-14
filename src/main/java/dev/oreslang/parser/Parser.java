@@ -7323,9 +7323,11 @@ public final class Parser {
         // VAL's legacy referent flag can be true even without an explicit mut.
         // Preserve that flag exactly as in the explicitly typed shared-loan
         // form; the borrowed type, not that flag, governs write authority.
-        // Rebindable locals, mutable loans and inferred aliases are outside
-        // this narrow migration slice.
-        if (kind == Ast.BindingKind.VAL
+        // Fixed readonly const is also a referent annotation, never a new owner.
+        // Rebindable locals, mutable const, mutable loans and inferred aliases
+        // are outside this narrow migration slice.
+        if ((kind == Ast.BindingKind.VAL
+                || (kind == Ast.BindingKind.CONST && !mutableReferent))
                 && inferredTypeName == null && type != null && !type.isBorrow()
                 && initializer instanceof Ast.RuntimeCallExpr loan
                 && loan.operation().equals("borrow") && loan.arguments().size() == 1) {

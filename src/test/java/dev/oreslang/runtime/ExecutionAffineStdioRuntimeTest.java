@@ -397,7 +397,7 @@ final class ExecutionAffineStdioRuntimeTest {
                     if (turns.getAndIncrement() == 0) {
                         owner.set(OresScheduler.currentExecutionContext());
                         long dispatch = OresScheduler.currentDispatchId();
-                        assertNull(OresScheduler.stdioAdmissionOrImmediate(err, "diagnostic\\n"));
+                        assertNull(OresScheduler.stdioAdmissionOrImmediate(err, "diagnostic\n"));
                         assertEquals(dispatch, OresScheduler.currentDispatchId());
                         assertEquals(1, evaluated.incrementAndGet());
                         OresScheduler.Step<Integer> step =
@@ -413,7 +413,7 @@ final class ExecutionAffineStdioRuntimeTest {
                 eventually(() -> out.pendingAdmissionCount() == 1);
                 assertEquals(7, scheduler.startSync(() -> 7).get(2, TimeUnit.SECONDS));
                 err.flushAsync().get(2, TimeUnit.SECONDS);
-                assertEquals("diagnostic\\n", diagnostics.toString());
+                assertEquals("diagnostic\n", diagnostics.toString());
                 assertFalse(result.isDone());
                 release.countDown();
                 assertEquals(42, result.get(5, TimeUnit.SECONDS));

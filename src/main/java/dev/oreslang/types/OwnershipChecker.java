@@ -7814,7 +7814,20 @@ public final class OwnershipChecker {
 
         if ((concrete.name().equals("Array") || concrete.name().equals("List"))
                 && concrete.arguments().size() == 1) {
-            return concrete.arguments().getFirst();
+            Ast.TypeRef element = concrete.arguments().getFirst();
+            // Canonical rank-one Array[T]/List[T] uses a sequence-shape
+            // wrapper in the AST. Recover only a proven primitive Copy
+            // element; the wrapper is not itself the value being indexed.
+            // Do not flatten repeated, heterogeneous, named-metadata,
+            // multidimensional, shadowed or move-only collection shapes.
+            if (element.isSequenceShape() && element.arguments().size() == 1
+                    && !concrete.inferArguments()
+                    && findClass(concrete.name()) == null
+                    && !hasLocalTypeAliasNamed(concrete.name())) {
+                Ast.TypeRef scalar = element.arguments().getFirst();
+                if (isPrimitiveCopyType(scalar) && isCopyType(scalar)) return scalar;
+            }
+            return element;
         }
 
         Ast.ClassDecl klass = findClass(concrete.name());

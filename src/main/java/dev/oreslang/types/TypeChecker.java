@@ -13807,7 +13807,12 @@ public final class TypeChecker {
         if (target == null || target != findQualifiedFunction(Parser.ROOT_MODULE + "." + name.name(), call.arguments().size())) {
             throw DirectNamedCallV1.unsupported();
         }
-        CheckedCallPlan binding = DirectNamedCallV1.bind(call, target);
+        List<Ast.NamedArgExpr> checkedPuns = new ArrayList<>();
+        CheckedCallPlan binding = DirectNamedCallV1.bind(call, target, named -> {
+            if (!DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env))) return false;
+            checkedPuns.add(named);
+            return true;
+        });
         List<Ast.Expr> values = DirectNamedCallV1.sourceArguments(call);
         List<Ast.Param> params = DirectNamedCallV1.sourceParameters(target, binding);
         Type result = checkGenericCallable(List.of(), params, target.returnType(), values,
@@ -13819,7 +13824,7 @@ public final class TypeChecker {
         recordStaticFunctionCall(target);
         var dispatch = new CheckedDispatchPlansV1.Plan(AotDispatchPlannerV1.CallKind.FREE_FUNCTION,
                 AotDispatchPlannerV1.Strategy.DIRECT_SYMBOL, name.name(), target.parameters().size(),
-                target, null, null, binding);
+                target, null, null, binding, checkedPuns);
         dispatch.requireCallShape(call);
         var previous = checkedDispatchPlans.putIfAbsent(call, dispatch);
         if (previous != null && !dispatch.sameTargets(previous)) {

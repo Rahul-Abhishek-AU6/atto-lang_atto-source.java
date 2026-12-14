@@ -58,13 +58,25 @@ final class ClosedBufferedStdioV1 {
                     else require(ret.value() == null);
                     continue;
                 }
+                if (stmt instanceof Ast.BindingStmt binding) {
+                    require(i < f.body().size() - 1 && binding.kind() == Ast.BindingKind.CONST
+                            && !binding.mutableReferent() && binding.inferredTypeName() == null
+                            && (binding.declaredType() == null
+                                || binding.declaredType().equals(Ast.TypeRef.simple("string")))
+                            && !Set.of("stdio", "process").contains(binding.name())
+                            && !functions.containsKey(binding.name()) && !params.contains(binding.name())
+                            && stringValue(binding.initializer(), params));
+                    // Only immutable, initialized string values enter the closed
+                    // continuation frame. No loans, mutation or dynamic calls.
+                    params.add(binding.name());
+                    continue;
+                }
                 require(i < f.body().size() - 1 && stmt instanceof Ast.ExprStmt);
                 var expr = ((Ast.ExprStmt) stmt).expression();
                 require(expr instanceof Ast.CallExpr);
                 var call = (Ast.CallExpr) expr;
                 require(call.origin() == Ast.CallOrigin.DIRECT && !call.typeArgumentsPresent());
-                for (var arg : call.arguments()) require(arg instanceof Ast.LiteralExpr lit && lit.value() instanceof String
-                        || arg instanceof Ast.NameExpr name && params.contains(name.name()));
+                for (var arg : call.arguments()) require(stringValue(arg, params));
                 if (proof.site(p, call) != null) {
                     require(call.arguments().size() == 1);
                     sites++;
@@ -83,6 +95,10 @@ final class ClosedBufferedStdioV1 {
         // Bound every possible entrypoint, including host-visible helpers.
         Map<String, Integer> costs = new HashMap<>();
         for (String root : edges.keySet()) expandedCost(root, edges, functions, new HashSet<>(), costs);
+    }
+    private static boolean stringValue(Ast.Expr expr, Set<String> available) {
+        return expr instanceof Ast.LiteralExpr lit && lit.value() instanceof String
+                || expr instanceof Ast.NameExpr name && available.contains(name.name());
     }
     private static int expandedCost(String node, Map<String, java.util.List<String>> edges,
             Map<String, Ast.FunctionDecl> functions, Set<String> active, Map<String, Integer> costs) {

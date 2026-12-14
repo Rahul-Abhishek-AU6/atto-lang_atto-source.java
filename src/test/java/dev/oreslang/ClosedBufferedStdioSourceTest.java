@@ -67,8 +67,9 @@ final class ClosedBufferedStdioSourceTest {
         String frame = "x".repeat(65_536);
         String text = "fnc fill(string msg): void { "
                 + "stdio.out.write(msg); ".repeat(64) + "return; } "
-                + "fnc tail(): void { stdio.err.write_line(\"BEFORE\"); "
-                + "process.stdout.write_line(\"TAIL\"); stdio.err.write_line(\"AFTER\"); return; } "
+                + "fnc tail(): void { const string next = \"AFTER\"; const string msg = \"TAIL\"; "
+                + "const string retained = next; stdio.err.write_line(\"BEFORE\"); "
+                + "process.stdout.write_line(msg); stdio.err.write_line(retained); return; } "
                 + "pub fnc main(): int { fill(\"" + frame + "\"); tail(); return 42; }";
         String id = "buffered-stdio-pressure.ores";
         var entered = new java.util.concurrent.CountDownLatch(1);
@@ -166,6 +167,40 @@ final class ClosedBufferedStdioSourceTest {
              var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
             var denied = assertThrows(RuntimeException.class, () -> context.eval(cached));
             assertTrue(denied.getMessage().contains("requires uncached source"), denied.getMessage());
+        }
+    }
+
+    @Test void immutableLocalAliasesAreCheckedAndMutableOrShadowingBindingsDenied() throws Exception {
+        String text = """
+                fnc leaf(string p): void {
+                  const string a = p;
+                  const b = a;
+                  stdio.out.write_line(b);
+                  return;
+                }
+                pub fnc main(): int {
+                  const string message = "local";
+                  leaf(message);
+                  return 42;
+                }
+                """;
+        String id = "buffered-stdio-locals.atto";
+        var out = new ByteArrayOutputStream();
+        var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .out(out).build();
+             var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+            assertEquals(42, context.eval(source).asInt());
+        }
+        assertEquals("local\n", out.toString(StandardCharsets.UTF_8));
+        for (String binding : new String[]{
+                "let mut message = \"x\";", "const int message = 1;",
+                "const string stdio = \"x\";", "const string helper = \"x\";"}) {
+            String invalid = "fnc helper(): void { return; } pub fnc main(): int { "
+                    + binding + " process.stderr.write_line(\"x\"); return 1; }";
+            assertThrows(IllegalArgumentException.class,
+                    () -> OresLanguage.openClosedBufferedStdio("rejected-local.atto", invalid), binding);
         }
     }
 }

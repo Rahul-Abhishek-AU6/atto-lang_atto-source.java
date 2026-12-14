@@ -389,7 +389,7 @@ public final class Lexer {
     private static boolean isBangKeyword(String text) {
         return switch (text) {
             case "trap", "throw", "raise", "panic", "copy", "take", "move",
-                 "borrow", "share", "pin", "drop", "pipe", "rpipe", "stop", "expand" -> true;
+                 "borrow", "share", "mut", "pin", "drop", "pipe", "rpipe", "stop", "expand" -> true;
             default -> false;
         };
     }
@@ -427,9 +427,9 @@ public final class Lexer {
             return;
         }
         Token.Type type = KEYWORDS.getOrDefault(text, IDENT);
-        // Bang-suffixed exceptional control is a single contiguous keyword.
+        // Bang-suffixed exceptional control and the mut alias use existing token kinds.
         // Preserve != and !eq, and do not consume an unrelated logical-not.
-        if ((type == TRAP || type == THROW || type == RAISE || type == PANIC)
+        if ((type == TRAP || type == THROW || type == RAISE || type == PANIC || type == MUT)
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
                     && (current + 3 == source.length()

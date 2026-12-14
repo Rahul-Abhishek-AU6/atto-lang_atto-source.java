@@ -97,4 +97,55 @@ final class SqlCheckedStatementV1Test {
         assertEquals(1,prepared.get()); assertEquals(1,closed.get());
         assertThrows(SqlCheckException.class,() -> SqlCheckedStatementV1.check(checker,"select missing from orders"));
     }
+
+    @Test void directNamedBindingsEnforceAggregateBudgetBeforeJdbc() throws Exception {
+        var query = SqlCheckedStatementV1.check(checker,
+                "select id from orders where name = :a or name = :b");
+        var prepared = new AtomicInteger();
+        var bound = new AtomicInteger();
+        var stmt = (PreparedStatement)Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{PreparedStatement.class}, (o,m,a) -> {
+                    if (m.getName().equals("setString")) { bound.incrementAndGet(); return null; }
+                    if (m.getName().equals("close")) return null;
+                    throw new AssertionError(m.getName());
+                });
+        var db = (Connection)Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{Connection.class}, (o,m,a) -> {
+                    assertEquals("prepareStatement", m.getName());
+                    prepared.incrementAndGet(); return stmt;
+                });
+        String half = "x".repeat(524288);
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> query.prepare(db, Map.of("a",half,"b",half+"x")));
+        assertEquals("E_SQL_BIND_TEXT_BUDGET",error.getMessage());
+        assertEquals(0,prepared.get()); assertEquals(0,bound.get());
+        try (var admitted = query.prepare(db, Map.of("a",half,"b",half))) {
+            assertSame(stmt,admitted);
+        }
+        assertEquals(1,prepared.get()); assertEquals(2,bound.get());
+    }
+
+    @Test void cleanupPreservesPrimaryForDriverFailuresAndSelfSuppression() throws Exception {
+        var query = SqlCheckedStatementV1.check(checker,"select id from orders where id = :id");
+        for (Throwable primary : List.of(new SQLException("bind"),new IllegalStateException("bind"),new AssertionError("bind"))) {
+            for (Throwable close : List.of(primary,new SQLException("close"),new IllegalStateException("close"),new AssertionError("close"))) {
+                var closed = new AtomicInteger();
+                var stmt = (PreparedStatement)Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[]{PreparedStatement.class},(o,m,a) -> {
+                            if (m.getName().equals("setLong")) throw primary;
+                            if (m.getName().equals("close")) { closed.incrementAndGet(); throw close; }
+                            throw new AssertionError(m.getName());
+                        });
+                var db = (Connection)Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[]{Connection.class},(o,m,a) -> {
+                            assertEquals("prepareStatement",m.getName()); return stmt;
+                        });
+                int previous = primary.getSuppressed().length;
+                assertSame(primary,assertThrows(primary.getClass(),() -> query.prepare(db,Map.of("id",7L))));
+                assertEquals(1,closed.get());
+                assertEquals(previous+(primary==close?0:1),primary.getSuppressed().length);
+                if(primary!=close)assertSame(close,primary.getSuppressed()[previous]);
+            }
+        }
+    }
 }

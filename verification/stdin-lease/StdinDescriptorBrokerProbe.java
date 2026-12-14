@@ -116,11 +116,57 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS queued wake revocation and successor authority");
     }
 
+
+    private static void persistentStreamGate(){
+        var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
+        var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
+        var s=g.open();check(s.status()==OK);var a=g.next(s.token());check(a.result().status()==PENDING);
+        var fo=other.next(other.open().token());check(!g.retire(fo.token())&&g.dispatch(fo.token()).status()==STALE_LEASE);
+        var p=g.drive();check(p.action()==READ_CHUNK&&g.next(s.token()).result().status()==READ_BUSY);
+        check(g.completeChunk(p.ticket(),new byte[]{65,10,66,10,67,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+        check(g.wakeToken()==null&&g.retire(a.token())&&g.wakeToken()==a.token());
+        check(g.dispatch(a.token()).record().equals("A"));
+        var b=g.next(s.token());check(b.result().status()==PENDING&&b.token()!=a.token());
+        check(!g.retire(a.token())&&g.dispatch(a.token()).status()==STALE_LEASE);
+        check(g.retire(b.token())&&g.drive().action()==PUBLISHED&&g.wakeToken()==b.token());
+        check(g.dispatch(a.token()).status()==STALE_LEASE&&g.dispatch(b.token()).record().equals("B"));
+        var c=g.next(s.token());check(c.result().status()==PENDING&&g.drive().action()==PUBLISHED);
+        check(g.close(s.token())&&g.open().status()==READ_BUSY&&g.dispatch(c.token()).status()==STALE_LEASE);
+        check(g.retire(c.token()));var next=g.open();check(next.status()==OK);
+        check(!g.close(s.token())&&g.next(s.token()).result().status()==STALE_LEASE);
+        check(g.next(next.token()).result().record().equals("C"));
+        var e=g.next(next.token());check(e.result().status()==PENDING&&g.retire(e.token()));var q=g.drive();
+        check(g.completeChunk(q.ticket(),null,false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+        check(g.dispatch(e.token()).status()==EOF&&g.next(next.token()).result().status()==STALE_LEASE);
+        check(g.next(g.open().token()).result().status()==EOF);g.revoke();check(g.quiescent());
+        other.revoke();check(other.retire(fo.token())&&other.quiescent());
+        for(boolean first:new boolean[]{false,true}){
+            var x=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+            var l=x.open();var op=x.next(l.token());var t=x.drive();
+            x.revoke();check(!x.quiescent()&&x.dispatch(op.token()).status()==STALE_LEASE);
+            if(first)check(x.retire(op.token())&&!x.quiescent());
+            check(x.completeChunk(t.ticket(),new byte[]{88,10},false)==ACCEPTED);
+            if(!first)check(!x.quiescent()&&x.retire(op.token()));
+            check(x.quiescent()&&x.open().status()==REVOKED);
+        }
+        for(boolean first:new boolean[]{false,true}){
+            var x=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+            var l=x.open();var op=x.next(l.token());var t=x.drive();
+            if(first)check(x.retire(op.token()));
+            check(x.completeChunk(t.ticket(),null,true)==ACCEPTED);
+            if(!first)check(x.retire(op.token()));
+            check(x.wakeToken()==op.token()&&x.dispatch(op.token()).status()==SOURCE_FAILURE);
+            check(x.next(l.token()).result().status()==STALE_LEASE);x.revoke();check(x.quiescent());
+        }
+        System.out.println("PASS persistent stream gate: FIFO, exact demand identity, terminal and dual retirement");
+    }
+
     public static void main(String[] args) throws java.io.IOException {
         if(args.length>0){actualPipe();return;}
         continuationGate();
         levelWake();
         queuedWakeAuthority();
+        persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {
             var b=new StdinDescriptorBroker(8,16); var a=b.claim(STREAM).token();

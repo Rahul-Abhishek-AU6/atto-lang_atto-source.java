@@ -129,9 +129,9 @@ public static final class StdinStreamContinuation {
     private final StdinDescriptorBroker broker;
     private StdinLeaseHost.Lease stream;
     private Op wait;
-    private boolean retired, abandoned;
+    private boolean retired, abandoned, held;
     public StdinStreamContinuation(int recordLimit,int chunkLimit){broker=new StdinDescriptorBroker(recordLimit,chunkLimit);}
-    private void clear(){wait=null;retired=abandoned=false;}
+    private void clear(){wait=null;retired=abandoned=held=false;}
     private boolean owns(Op op){return wait!=null&&wait==op;}
     private static StdinLeaseHost.Read status(StdinLeaseHost.Status s){return new StdinLeaseHost.Read(s,null);}
     public StdinLeaseHost.Claim open(){
@@ -147,9 +147,19 @@ public static final class StdinStreamContinuation {
         if(wait!=null)return new Next(status(StdinLeaseHost.Status.READ_BUSY),null);
         var op=new Op();
         var result=held?broker.reserve(lease):broker.request(lease);
-        if(result.status()==StdinLeaseHost.Status.PENDING){wait=op;return new Next(result,op);}
+        if(result.status()==StdinLeaseHost.Status.PENDING){wait=op;this.held=held;return new Next(result,op);}
         if(result.status()!=StdinLeaseHost.Status.RECORD)stream=null;
         return new Next(result,null);
+    }
+    /** Trusted serialized owner lane; no external callbacks during commit. */
+    public static StdinLeaseHost.Read commitPair(StdinStreamContinuation winner,Op w,
+                                                  StdinStreamContinuation loser,Op l){
+        if(winner==null||loser==null||winner==loser||!winner.owns(w)||!winner.held||winner.abandoned||
+           !loser.owns(l)||!loser.held||loser.abandoned)return status(StdinLeaseHost.Status.STALE_LEASE);
+        if(winner.wakeToken()!=w)return status(StdinLeaseHost.Status.PENDING);
+        var result=winner.dispatch(w);
+        if(!loser.abandon(l))throw new IllegalStateException("serialized selection invariant");
+        return result;
     }
     public boolean retire(Op op){
         if(!owns(op)||retired)return false;

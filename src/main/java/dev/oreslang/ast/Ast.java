@@ -90,7 +90,7 @@ public final class Ast {
      */
     public sealed interface Decl permits FunctionDecl, ClassDecl, InterfaceDecl, FieldDecl,
             TypeAliasDecl, StateContainerDecl, VirtualActorDecl, GpuActorDecl, StandaloneActorDecl,
-            ExternalActorMethodDecl, EnumDecl, SingletonDecl { }
+            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl { }
 
     /**
      * Parsed singleton for the opt-in semantic check-only path. No runtime or
@@ -114,6 +114,15 @@ public final class Ast {
             if (name.isBlank() || line < 1 || column < 1) {
                 throw new IllegalArgumentException("invalid singleton declaration");
             }
+        }
+    }
+
+    /** Check-only file-root attachment, never an ordinary field or actor declaration. */
+    public record AttachedActorStateDecl(String actorName, List<ProtectedStateField> fields) implements Decl {
+        public AttachedActorStateDecl {
+            if (actorName == null || actorName.isBlank()) throw new IllegalArgumentException("attached state actor name");
+            fields = List.copyOf(fields);
+            if (fields.isEmpty() || fields.size() > 64) throw new IllegalArgumentException("attached state field bound");
         }
     }
 
@@ -1935,12 +1944,18 @@ public final class Ast {
      * at the original lexical position; only a checked call plan may map it
      * to a formal ABI slot. It is not independently executable.
      */
-    public record NamedArgExpr(String name, Expr value) implements Expr {
+    public record NamedArgExpr(String name, Expr value, boolean pun) implements Expr {
+        public NamedArgExpr(String name, Expr value) {
+            this(name, value, false);
+        }
         public NamedArgExpr {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("named argument name cannot be blank");
             }
             java.util.Objects.requireNonNull(value, "named argument value");
+            if (pun && (!(value instanceof NameExpr lexical) || !name.equals(lexical.name()))) {
+                throw new IllegalArgumentException("named argument pun requires its unresolved lexical name");
+            }
         }
     }
 

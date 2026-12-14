@@ -9,7 +9,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ActorContractSignatureWitnessTest {
-    private static final String ACTOR = "pub define actor Worker implements WorkerApi;";
+    private static final String ACTOR = "declare pub actor Worker implements WorkerApi;";
     private static final String CONTRACT = "define pub contract WorkerApi for actor as mtd ping(int x): int; end";
     private static final String METHOD = "pub mtd (Worker self) ping(int y): int { return y; }";
     private static Ast.Program unit(String ns, String code) { return Parser.parse("use namespace " + ns + "; " + code); }
@@ -57,7 +57,7 @@ final class ActorContractSignatureWitnessTest {
         reject("define pub contract WorkerApi for actor as mtd ping(List<int> x): int; end",METHOD,"unsupported scalar parameter");
     }
     @Test void repeatedContractSlotAcrossContractsFailsClosed() {
-        var units = new HashMap<>(sources("pub define actor Worker implements WorkerApi, OtherApi;",CONTRACT,METHOD));
+        var units = new HashMap<>(sources("declare pub actor Worker implements WorkerApi, OtherApi;",CONTRACT,METHOD));
         units.put("other.atto",unit("billing",CONTRACT.replace("WorkerApi","OtherApi")));
         var error = assertThrows(IllegalArgumentException.class,()->ActorContractSignatureWitness.verify("pkg",units));
         assertTrue(error.getMessage().contains("ambiguous contract slot"),error.getMessage());

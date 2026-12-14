@@ -255,4 +255,84 @@ final class NioReadinessGroupTest {
             group.close();
         }
     }
+
+    @Test
+    void stalledReadDoesNotStarvePeerAndCancelledWatchCannotConsumeLaterReadiness() throws Exception {
+        for (int maxPending : new int[] {2, 8}) {
+            NioReadinessGroup group = new NioReadinessGroup(maxPending, 8);
+            Pipe stalled = Pipe.open();
+            Pipe peer = Pipe.open();
+            try (Pipe.SourceChannel stalledSource = stalled.source();
+                 Pipe.SinkChannel stalledSink = stalled.sink();
+                 Pipe.SourceChannel peerSource = peer.source();
+                 Pipe.SinkChannel peerSink = peer.sink()) {
+                OresFuture<Integer> old = group.watch(stalledSource, SelectionKey.OP_READ);
+                // Neither producer nor peer uses timing sleeps: an unread byte
+                // makes the peer level-triggered while stalled remains unready.
+                peerSink.write(ByteBuffer.wrap(new byte[] { 7 }));
+                for (int i = 0; i < 64; i++) {
+                    OresFuture<Integer> next = group.watch(peerSource, SelectionKey.OP_READ);
+                    assertNotEquals(0, next.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
+                    assertFalse(old.isDone(), "peer progress must not settle stalled watch");
+                    assertEquals(1, group.pendingCount(), "peer credit must retire");
+                    assertEquals(1, group.reactorCount(), "one lazy reactor");
+                }
+                assertTrue(old.cancel(false));
+                assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+                OresFuture<Integer> replacement = group.watch(stalledSource, SelectionKey.OP_READ);
+                assertFalse(replacement.isDone(), "old cancellation cannot settle new watch");
+                stalledSink.write(ByteBuffer.wrap(new byte[] { 9 }));
+                assertNotEquals(0, replacement.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
+                assertTrue(old.isCancelled(), "late readiness cannot change cancelled result");
+                assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+                assertEquals(0, group.pendingCount());
+            } finally {
+                group.close();
+                assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+            }
+        }
+        System.out.println("JAVA_NIO_STALLED_PEER_REARM_PASS peers=128 profiles=2");
+    }
+
+    @Test
+    void concurrentCommandBurstsWakeIdleSelectorAndRetireAllWatches() throws Exception {
+        try (NioReadinessGroup group = new NioReadinessGroup(32, 64)) {
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+            try {
+                for (int round = 0; round < 16; round++) {
+                    CountDownLatch start = new CountDownLatch(1);
+                    var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                    for (int lane = 0; lane < 4; lane++) {
+                        final boolean cancel = (lane % 2 == 0);
+                        tasks.add(pool.submit(() -> {
+                            Pipe pipe = Pipe.open();
+                            try (var source = pipe.source(); var sink = pipe.sink()) {
+                                assertTrue(start.await(5, TimeUnit.SECONDS));
+                                var watch = group.watch(source, SelectionKey.OP_READ);
+                                if (cancel) {
+                                    assertTrue(watch.cancel(false));
+                                    assertTrue(watch.isCancelled());
+                                } else {
+                                    sink.write(ByteBuffer.wrap(new byte[] { 1 }));
+                                    assertNotEquals(0, watch.get(5, TimeUnit.SECONDS)
+                                            & SelectionKey.OP_READ);
+                                }
+                            }
+                            return null;
+                        }));
+                    }
+                    start.countDown();
+                    for (var task : tasks) task.get(5, TimeUnit.SECONDS);
+                    assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+                    assertEquals(0, group.pendingCount());
+                }
+            } finally {
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            }
+            group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+            assertEquals(0, group.reactorCount());
+        }
+    }
 }

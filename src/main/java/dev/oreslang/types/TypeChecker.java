@@ -481,7 +481,7 @@ public final class TypeChecker {
      * or attest that the compiler generated a safe continuation.
      */
     public enum BufferedStdioSite {
-        STDOUT_WRITE, STDOUT_LINE, STDERR_WRITE, STDERR_LINE
+        STDOUT_WRITE, STDOUT_LINE, STDERR_WRITE, STDERR_LINE, STDMETA_WRITE, STDMETA_LINE
     }
 
     public static final class BufferedStdioParkingProof {
@@ -500,8 +500,10 @@ public final class TypeChecker {
                 Ast.MemberExpr endpoint = (Ast.MemberExpr) method.receiver();
                 boolean err = endpoint.member().equals("err") || endpoint.member().equals("stderr");
                 boolean line = method.member().equals("write_line");
-                identified.put(call, err
-                        ? (line ? BufferedStdioSite.STDERR_LINE : BufferedStdioSite.STDERR_WRITE)
+                boolean meta = endpoint.member().equals("meta") || endpoint.member().equals("stdmeta");
+                identified.put(call, meta
+                        ? (line ? BufferedStdioSite.STDMETA_LINE : BufferedStdioSite.STDMETA_WRITE)
+                        : err ? (line ? BufferedStdioSite.STDERR_LINE : BufferedStdioSite.STDERR_WRITE)
                         : (line ? BufferedStdioSite.STDOUT_LINE : BufferedStdioSite.STDOUT_WRITE));
             }
             sites = java.util.Collections.unmodifiableMap(identified);
@@ -7153,7 +7155,9 @@ public final class TypeChecker {
             }
             if (member.receiver() instanceof Ast.NameExpr root
                     && canonicalStdoutRoot(root.name(), env)
-                    && canonicalStdoutEndpoint(root.name(), member.member())) {
+                    && (canonicalStdoutEndpoint(root.name(), member.member())
+                        || root.name().equals("stdio") && member.member().equals("meta")
+                        || root.name().equals("process") && member.member().equals("stdmeta"))) {
                 throw new IllegalArgumentException("canonical stdout endpoint is direct-write-only");
             }
             if (member.receiver() instanceof Ast.NameExpr name && name.name().equals("stdio")
@@ -8940,7 +8944,9 @@ public final class TypeChecker {
         return canonicalStdoutRoot(root.name(), env)
                 && (canonicalStdoutEndpoint(root.name(), endpoint.member())
                     || root.name().equals("stdio") && endpoint.member().equals("err")
-                    || root.name().equals("process") && endpoint.member().equals("stderr"));
+                    || root.name().equals("process") && endpoint.member().equals("stderr")
+                    || root.name().equals("stdio") && endpoint.member().equals("meta")
+                    || root.name().equals("process") && endpoint.member().equals("stdmeta"));
     }
 
     private boolean canonicalStdoutRoot(String name, Env env) {

@@ -147,4 +147,32 @@ final class SelectPlanQueueTraceOracleTest {
         assertEquals(163840, edges);
         System.out.println("JAVA_READ_PLAN_THREE_CASE_HOST_ORACLE_PASS traces=32768 transitions=" + edges);
     }
+
+    @Test
+    void threeArmFairReuseWithMissAndCancellationPreservesExactPayloads() throws Exception {
+        var channels = List.of(new ChannelRuntime.Channel<Integer>(1),
+                new ChannelRuntime.Channel<Integer>(1), new ChannelRuntime.Channel<Integer>(1));
+        var plan = ChannelRuntime.SelectPlan.from(List.of(ChannelRuntime.read(channels.get(0)),
+                ChannelRuntime.read(channels.get(1)), ChannelRuntime.read(channels.get(2))));
+        for (int round = 0; round < 3334; round++) {
+            assertTrue(plan.trySelect(ChannelRuntime.SelectPolicy.FAIR).isEmpty());
+            var miss = plan.selectAsync(ChannelRuntime.SelectPolicy.FAIR);
+            assertTrue(miss.cancel(false));
+            assertThrows(CancellationException.class, miss::join);
+            for (int i = 0; i < 3; i++) {
+                assertEquals(0, channels.get(i).pendingRegistrations());
+                assertTrue(channels.get(i).tryWrite(round * 3 + i));
+            }
+            for (int i = 0; i < 3; i++) {
+                var got = i % 2 == 0
+                        ? plan.trySelect(ChannelRuntime.SelectPolicy.FAIR).orElseThrow()
+                        : plan.selectAsync(ChannelRuntime.SelectPolicy.FAIR).get(5, TimeUnit.SECONDS);
+                assertEquals(i, got.index());
+                assertEquals(round * 3 + i, got.value());
+                for (var channel : channels) assertEquals(0, channel.pendingRegistrations());
+            }
+            for (var channel : channels) assertTrue(channel.tryRead().isEmpty());
+        }
+        System.out.println("JAVA_THREE_ARM_FAIR_PASS selections=10002");
+    }
 }

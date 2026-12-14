@@ -71,6 +71,112 @@ public final class ChannelRuntime {
         }
     }
 
+    /**
+     * Trusted, thread-owned immediate read policy activation. No retained
+     * registration, timer, guest lowering or actor/task migration support.
+     * Policy and the actual channel commit share COORDINATOR; notification
+     * publication is deferred until after both effects are committed.
+     */
+    static final class PolicyReadProbe {
+        record Arm(ReadChannel<Long> channel, ReadyPolicyState.Config config, int capacity) { }
+        enum Kind { VALUE, EOF, MISS, EXHAUSTED }
+        // nextTick == -1 means no policy timer is needed; MISS may still need I/O.
+        record Outcome(Kind kind, int index, Long value, long nextTick) { }
+        private final Thread owner = Thread.currentThread();
+        private final List<Arm> arms;
+        private final ReadyPolicyState[] policies;
+        private final boolean[] retired;
+        private boolean busy;
+        private long last = -1;
+        private int cursor;
+
+        PolicyReadProbe(List<Arm> input) {
+            arms = List.copyOf(input);
+            if (arms.isEmpty() || arms.size() > MAX_SELECT_CASES)
+                throw new IllegalArgumentException("policy arm count");
+            var identities = new java.util.IdentityHashMap<Channel<?>, Boolean>();
+            policies = new ReadyPolicyState[arms.size()];
+            retired = new boolean[arms.size()];
+            for (int i = 0; i < arms.size(); i++) {
+                Arm arm = arms.get(i);
+                var channel = Objects.requireNonNull(arm.channel()).backingChannel();
+                if (identities.put(channel, Boolean.TRUE) != null || channel.runtimePrivateMailbox)
+                    throw new IllegalArgumentException("distinct select read channels required");
+                policies[i] = new ReadyPolicyState(arm.config(), arm.capacity());
+                if (policies[i].probe(0) == ReadyPolicyState.Decision.INVALID)
+                    throw new IllegalArgumentException("invalid policy descriptor");
+            }
+        }
+
+        Outcome tryRead(long now) {
+            if (Thread.currentThread() != owner || busy)
+                throw new IllegalStateException("policy probe requires serialized owner");
+            if (now < 0 || now < last)
+                throw new IllegalArgumentException("invalid or backward policy clock");
+            busy = true;
+            last = now;
+            // Must stay busy while publishing notifications, too: callbacks
+            // cannot reenter this activation, even on the same owner thread.
+            try (var publication = new DeferredCommit()) {
+                COORDINATOR.lock();
+                try {
+                    var eligible = new ArrayList<SelectCase>(arms.size());
+                    var indices = new ArrayList<Integer>(arms.size());
+                    long earliest = -1;
+                    int live = 0;
+                    for (int k = 0; k < arms.size(); k++) {
+                        int i = (cursor + k) % arms.size();
+                        if (retired[i]) continue;
+                        var d = policies[i].nextEligible(now);
+                        switch (d.kind()) {
+                            case INVALID, OUT_OF_RANGE ->
+                                throw new IllegalArgumentException("policy deadline " + d.kind());
+                            case EXHAUSTED -> { }
+                            case FUTURE -> {
+                                live++;
+                                if (earliest < 0 || d.tick() < earliest) earliest = d.tick();
+                            }
+                            case READY -> {
+                                live++;
+                                eligible.add(read(arms.get(i).channel()));
+                                indices.add(i);
+                            }
+                        }
+                    }
+                    if (live == 0) return new Outcome(Kind.EXHAUSTED, -1, null, -1);
+                    if (eligible.isEmpty()) return new Outcome(Kind.MISS, -1, null, earliest);
+                    // Only time-eligible arms register, and only transiently.
+                    // The ordinary coordinator still arbitrates against all
+                    // other channel registrations, including rendezvous.
+                    publication.begin();
+                    var registration = new SelectRegistration(
+                            SelectSet.countedReads(eligible, 0), SelectPolicy.PRIORITY);
+                    registration.deferredCommit = publication;
+                    registration.commitStart(true, publication.completions);
+                    if (publication.failure != null)
+                        throw new java.util.concurrent.CompletionException(publication.failure);
+                    var result = publication.committedResult;
+                    if (result == null) return new Outcome(Kind.MISS, -1, null, earliest);
+                    int winner = indices.get(result.index());
+                    // No external callback ran and the activation is private.
+                    // A charge at the identical tick is now infallible.
+                    if (!policies[winner].tryCommit(now, true))
+                        throw new IllegalStateException("policy commit invariant");
+                    cursor = (winner + 1) % arms.size();
+                    if (result.value() == CountedReadEnd.EOF) {
+                        retired[winner] = true;
+                        return new Outcome(Kind.EOF, winner, null, -1);
+                    }
+                    return new Outcome(Kind.VALUE, winner, (Long) result.value(), -1);
+                } finally {
+                    COORDINATOR.unlock();
+                }
+            } finally {
+                busy = false;
+            }
+        }
+    }
+
     public enum SelectPolicy {
         /** Deterministic rotating fairness on a reusable SelectSet. */
         FAIR,

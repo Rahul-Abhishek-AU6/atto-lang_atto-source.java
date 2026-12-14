@@ -252,6 +252,11 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
                     "ATTO_CHECKED_I64_IMPORT_GRAPH_UNSUPPORTED: imports require profile-checked linking");
         }
         var stdioProof = PRECHECKED_PROGRAM.get() == null ? null : PRECHECKED_PROGRAM.get().bufferedStdioProof;
+        // A host lease is not part of Truffle's source cache key. Never allow
+        // this experimental authority to install a reusable cached target.
+        if (stdioProof != null && source.isCached()) {
+            throw new IllegalArgumentException("closed buffered stdio requires uncached source");
+        }
         RootCallTarget evaluator = new OresEvalRootNode(this, program, codeUnitId, checkedI64, stdioProof)
                 .getCallTarget();
         return new OresInteropRootNode(this, evaluator).getCallTarget();

@@ -131,4 +131,41 @@ final class ClosedBufferedStdioSourceTest {
             host.shutdownNow();
         }
     }
+
+    @Test void exactSharedAttoFixtureAndOneShotUncachedAuthority() throws Exception {
+        byte[] bytes;
+        try (var stream = getClass().getResourceAsStream("/stdio-dual-endpoint-v1/main.atto")) {
+            assertNotNull(stream);
+            bytes = stream.readAllBytes();
+        }
+        var sha = java.security.MessageDigest.getInstance("SHA-1");
+        sha.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.UTF_8));
+        assertEquals("3f7e1c231231c4d85d1d22aace2e06743261e80b",
+                java.util.HexFormat.of().formatHex(sha.digest(bytes)));
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        String id = "stdio-dual-endpoint-v1.atto";
+        var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .out(out).err(err).build()) {
+            try (var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+                assertEquals(1, context.eval(source).asInt());
+            }
+            // No cached executable or remaining authority may authorize a
+            // second ordinary evaluation of exactly the same source.
+            assertThrows(RuntimeException.class, () -> context.eval(source));
+        }
+        assertEquals("Hello\n", out.toString(StandardCharsets.UTF_8));
+        assertEquals("Diagnostic\n", err.toString(StandardCharsets.UTF_8));
+
+        var cached = Source.newBuilder(OresLanguage.ID, text, id).cached(true)
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build();
+             var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+            var denied = assertThrows(RuntimeException.class, () -> context.eval(cached));
+            assertTrue(denied.getMessage().contains("requires uncached source"), denied.getMessage());
+        }
+    }
 }

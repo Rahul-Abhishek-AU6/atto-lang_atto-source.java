@@ -12584,6 +12584,19 @@ public final class Parser {
                 args.add(new Ast.SpreadExpr(parseExpression()));
                 continue;
             }
+            if (match(COLON)) {
+                Token nameToken = consume(IDENT, "named argument shorthand requires an identifier");
+                String name = nameToken.lexeme();
+                if (!check(COMMA) && !check(terminator)) {
+                    throw error(peek(), "named argument shorthand requires a single identifier");
+                }
+                if (!seenLabels.add(name)) {
+                    throw error(nameToken, "duplicate named argument '" + name + "'");
+                }
+                namedStarted = true;
+                args.add(new Ast.NamedArgExpr(name, new Ast.NameExpr(name)));
+                continue;
+            }
             if (check(IDENT) && (checkNext(COLON) || (canonicalAttoSource && checkNext(EQUAL)))) {
                 namedStarted = true;
                 String name = advance().lexeme();

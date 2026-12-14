@@ -13683,7 +13683,8 @@ public final class TypeChecker {
         if (target == null || target != findQualifiedFunction(Parser.ROOT_MODULE + "." + name.name(), call.arguments().size())) {
             throw DirectNamedCallV1.unsupported();
         }
-        CheckedCallPlan binding = DirectNamedCallV1.bind(call, target);
+        CheckedCallPlan binding = DirectNamedCallV1.bind(call, target,
+                named -> DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env)));
         List<Ast.Expr> values = DirectNamedCallV1.sourceArguments(call);
         List<Ast.Param> params = DirectNamedCallV1.sourceParameters(target, binding);
         Type result = checkGenericCallable(List.of(), params, target.returnType(), values,

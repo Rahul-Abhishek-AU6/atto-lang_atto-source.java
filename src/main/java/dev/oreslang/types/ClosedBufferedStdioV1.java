@@ -40,13 +40,13 @@ final class ClosedBufferedStdioV1 {
             }
         }
         require(functions.containsKey("main") && functions.get("main").parameters().isEmpty());
-        Map<String, Set<String>> edges = new HashMap<>();
+        Map<String, java.util.List<String>> edges = new HashMap<>();
         int sites = 0, statements = 0;
         for (var f : functions.values()) {
             Set<String> params = new HashSet<>();
             f.parameters().forEach(param -> params.add(param.name()));
             require(java.util.Collections.disjoint(params, functions.keySet()));
-            Set<String> calls = new HashSet<>();
+            java.util.List<String> calls = new java.util.ArrayList<>();
             edges.put(f.name(), calls);
             require(!f.body().isEmpty() && (statements += f.body().size()) <= 1024);
             for (int i = 0; i < f.body().size(); i++) {
@@ -78,13 +78,25 @@ final class ClosedBufferedStdioV1 {
             }
         }
         require(sites == proof.size());
-        for (String root : edges.keySet()) acyclic(root, edges, new HashSet<>(), new HashSet<>());
+        // Acyclic does not imply cheap: a repeated call at every level can
+        // expand exponentially. Count call occurrences, not just unique edges.
+        // Bound every possible entrypoint, including host-visible helpers.
+        Map<String, Integer> costs = new HashMap<>();
+        for (String root : edges.keySet()) expandedCost(root, edges, functions, new HashSet<>(), costs);
     }
-    private static void acyclic(String node, Map<String, Set<String>> edges, Set<String> active, Set<String> done) {
-        if (done.contains(node)) return;
+    private static int expandedCost(String node, Map<String, java.util.List<String>> edges,
+            Map<String, Ast.FunctionDecl> functions, Set<String> active, Map<String, Integer> costs) {
+        Integer known = costs.get(node);
+        if (known != null) return known;
         require(active.add(node));
-        for (String target : edges.get(node)) acyclic(target, edges, active, done);
+        int cost = functions.get(node).body().size();
+        for (String target : edges.get(node)) {
+            int nested = expandedCost(target, edges, functions, active, costs);
+            require(nested <= 4096 - cost);
+            cost += nested;
+        }
         active.remove(node);
-        done.add(node);
+        costs.put(node, cost);
+        return cost;
     }
 }

@@ -45,4 +45,19 @@ final class ClosedBufferedStdioSourceTest {
             assertThrows(IllegalArgumentException.class, () -> OresLanguage.openClosedBufferedStdio("rejected.ores", invalid));
         }
     }
+
+    @Test void acyclicExponentialCallExpansionFailsClosed() {
+        StringBuilder source = new StringBuilder("fnc leaf(): void { stdio.out.write(\"x\"); return; } ");
+        String prior = "leaf";
+        for (int i = 0; i < 12; i++) {
+            String name = "f" + i;
+            source.append("fnc ").append(name).append("(): void { ")
+                    .append(prior).append("(); ").append(prior).append("(); return; } ");
+            prior = name;
+        }
+        source.append("pub fnc main(): int { ").append(prior).append("(); return 1; }");
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> OresLanguage.openClosedBufferedStdio("expansion.ores", source.toString()));
+        assertTrue(failure.getMessage().contains("BUFFERED_STDIO_CLOSED_PROFILE_UNSUPPORTED"));
+    }
 }

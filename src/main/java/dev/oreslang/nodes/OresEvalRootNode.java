@@ -3298,6 +3298,13 @@ public final class OresEvalRootNode extends RootNode {
                             new IdentityHashMap<>());
                     for (Ast.ClassDecl klass : classes.values()) {
                         if (!visitedClasses.add(klass)) continue;
+                        // A first-class callable field is not a method slot.
+                        // Its dynamic target can cross code-unit boundaries
+                        // even when this evaluator has no imports of its own.
+                        for (Ast.FieldDecl field : klass.fields()) {
+                            if (field.name().equals(member.member())
+                                    && field.type().name().equals("Fnc")) return true;
+                        }
                         for (Ast.MethodDecl method : klass.methods()) {
                             if (method.name().equals(member.member())
                                     && method.arity() == call.arguments().size()) {

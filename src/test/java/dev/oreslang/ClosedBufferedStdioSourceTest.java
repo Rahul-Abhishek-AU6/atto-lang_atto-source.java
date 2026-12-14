@@ -1,0 +1,48 @@
+package dev.oreslang;
+
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ClosedBufferedStdioSourceTest {
+    @Test void actualSourceUsesBothDescriptorsThroughOrdinaryCallers() throws Exception {
+        String text = """
+                fnc leaf(string msg): void {
+                  stdio.out.write(msg);
+                  process.stderr.write_line(msg);
+                  return;
+                }
+                fnc middle(string msg): void { leaf(msg); return; }
+                pub fnc main(): int {
+                  middle("A");
+                  process.stdout.write_line("B");
+                  stdio.err.write("C");
+                  return 42;
+                }
+                """;
+        String id = "buffered-stdio-v1.ores";
+        var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .out(out).err(err).build();
+             var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+            assertEquals(42, context.eval(source).asInt());
+        }
+        assertEquals("AB\n", out.toString(StandardCharsets.UTF_8));
+        assertEquals("A\nC", err.toString(StandardCharsets.UTF_8));
+    }
+    @Test void restrictedAdmissionDoesNotReplaceTheOrdinaryCompilerGate() {
+        String text = "pub fnc main(): int { stdio.out.write(\"x\"); return 1; }";
+        assertThrows(IllegalArgumentException.class, () -> dev.oreslang.compiler.OresCompiler.parseAndTypeCheck(text));
+        for (String invalid : new String[]{
+                "fnc loop(): void { loop(); stdio.out.write(\"x\"); return; } pub fnc main(): int { loop(); return 1; }",
+                "pub fnc main(): int { stdio.out.write(\"x\"); stdio.println(\"y\"); return 1; }"}) {
+            assertThrows(IllegalArgumentException.class, () -> OresLanguage.openClosedBufferedStdio("rejected.ores", invalid));
+        }
+    }
+}

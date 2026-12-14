@@ -487,8 +487,10 @@ public final class TypeChecker {
     public static final class BufferedStdioParkingProof {
         private final Ast.Program program;
         private final Map<Ast.CallExpr, BufferedStdioSite> sites;
+        private final boolean closedExecutable;
 
-        private BufferedStdioParkingProof(Ast.Program program, Set<Ast.CallExpr> checked) {
+        private BufferedStdioParkingProof(Ast.Program program, Set<Ast.CallExpr> checked, boolean closedExecutable) {
+            this.closedExecutable = closedExecutable;
             this.program = program;
             Map<Ast.CallExpr, BufferedStdioSite> identified = new IdentityHashMap<>();
             for (Ast.CallExpr call : checked) {
@@ -508,6 +510,7 @@ public final class TypeChecker {
         /** Lowering must consume the exact checked/expanded program. */
         public Ast.Program program() { return program; }
         public int size() { return sites.size(); }
+        public boolean closedExecutable() { return closedExecutable; }
 
         /** Value-equal or foreign ASTs cannot replay this metadata. */
         public BufferedStdioSite site(Ast.Program candidate, Ast.CallExpr call) {
@@ -518,7 +521,15 @@ public final class TypeChecker {
     public static BufferedStdioParkingProof checkCanonicalStdioParkingProof(Ast.Program program) {
         BufferedStdioParkingProof[] checked = new BufferedStdioParkingProof[1];
         checkTypesWithDiagnostics(program, false, AutomaticPrelude.Profile.HOSTED,
-                false, true, proof -> checked[0] = proof);
+                false, true, proof -> checked[0] = proof, false);
+        return java.util.Objects.requireNonNull(checked[0]);
+    }
+
+    /** Trusted host qualification lane only; ordinary compiler admission is unchanged. */
+    public static BufferedStdioParkingProof checkClosedBufferedStdio(Ast.Program program, boolean checkedI64) {
+        BufferedStdioParkingProof[] checked = new BufferedStdioParkingProof[1];
+        checkTypesWithDiagnostics(program, false, AutomaticPrelude.Profile.HOSTED,
+                checkedI64, true, proof -> checked[0] = proof, true);
         return java.util.Objects.requireNonNull(checked[0]);
     }
 
@@ -527,14 +538,14 @@ public final class TypeChecker {
             AutomaticPrelude.Profile preludeProfile, boolean checkedI64Arithmetic,
             boolean canonicalStdoutCheckOnly) {
         return checkTypesWithDiagnostics(program, strictAttoEquality, preludeProfile,
-                checkedI64Arithmetic, canonicalStdoutCheckOnly, null);
+                checkedI64Arithmetic, canonicalStdoutCheckOnly, null, false);
     }
 
     private static TypeCheckResult checkTypesWithDiagnostics(
             Ast.Program program, boolean strictAttoEquality,
             AutomaticPrelude.Profile preludeProfile, boolean checkedI64Arithmetic,
             boolean canonicalStdoutCheckOnly,
-            java.util.function.Consumer<BufferedStdioParkingProof> proofSink) {
+            java.util.function.Consumer<BufferedStdioParkingProof> proofSink, boolean closedExecutable) {
         if (preludeProfile == null) {
             throw new IllegalArgumentException("prelude profile cannot be null");
         }
@@ -559,11 +570,13 @@ public final class TypeChecker {
         checker.validateSerializableClasses();
         checker.validate(program);
         if (canonicalStdoutCheckOnly) {
+            BufferedStdioParkingProof proof = new BufferedStdioParkingProof(
+                    program, checker.canonicalStdoutSites, closedExecutable);
+            if (closedExecutable) ClosedBufferedStdioV1.validate(proof);
             OwnershipChecker.checkCanonicalStdoutOnly(program, checker.shortInferredTypeNames,
-                    checker.canonicalStdoutSites);
-            if (proofSink != null) {
-                proofSink.accept(new BufferedStdioParkingProof(program, checker.canonicalStdoutSites));
-            }
+                    checker.canonicalStdoutSites, closedExecutable);
+            if (closedExecutable) CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+            if (proofSink != null) proofSink.accept(proof);
         } else {
             CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
         }

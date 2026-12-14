@@ -485,6 +485,16 @@ public final class CapabilityChecker {
                 for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
                 return;
             }
+            // Compiler-generated strict caught-binding rethrow. The independent
+            // TypeChecker admits this internal operation only in its exact catch AST.
+            // It grants no host authority and may consume only a lexical name.
+            if (runtime.operation().equals("$caught_rethrow")) {
+                if (runtime.arguments().size() != 1
+                        || !(runtime.arguments().getFirst() instanceof Ast.NameExpr))
+                    throw new SecurityException("invalid internal caught rethrow operand");
+                checkExpr(runtime.arguments().getFirst(), policy);
+                return;
+            }
             if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail",
                     "throw", "raise", "panic", "recover", "typeof", "detach", "propagate").contains(runtime.operation())) {
                 throw new SecurityException(
@@ -613,6 +623,23 @@ public final class CapabilityChecker {
             } else {
                 throw new SecurityException("static callable conversion requires a fresh lambda or proven local name");
             }
+        }
+        else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.CHECKED) {
+            // Only an ordinary, non-generic, locally declared nominal guest
+            // class in trusted non-actor execution is admitted here. Do not
+            // generalize this to optional, host, imported or adversarial casts.
+            Ast.TypeRef target = e.targetType();
+            Ast.ClassDecl klass = target == null ? null : findClass(target.name());
+            if (policy.adversarial() || actorExecutionDepth > 0 || klass == null
+                    || klass.actorKind() != Ast.ActorKind.NONE
+                    || !klass.genericParameters().isEmpty()
+                    || target.isBorrow() || target.inferArguments() || !target.arguments().isEmpty()
+                    || javaImports.containsKey(target.name()) || importedRoots.contains(target.name())
+                    || findAlias(target.name()) != null) {
+                throw new SecurityException("checked nominal cast outside admitted trusted guest profile");
+            }
+            checkExpr(e.value(), policy);
+            checkType(target, policy);
         }
         // Value matches: the subject, every pattern, guard, prefix statement and arm value.
         else if (expr instanceof Ast.MatchExpr e) {

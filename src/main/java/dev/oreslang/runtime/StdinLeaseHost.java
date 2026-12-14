@@ -97,6 +97,7 @@ public final class StdinLeaseHost {
         else staged = copy;
         return Status.OK;
     }
+    public boolean ready(Lease token) { return owns(token)&&pending&&(staged!=null||eof||failure!=null); }
     public boolean cancel(Lease token) {
         if (!owns(token)) return false;
         lease = null; pending = false; return true;

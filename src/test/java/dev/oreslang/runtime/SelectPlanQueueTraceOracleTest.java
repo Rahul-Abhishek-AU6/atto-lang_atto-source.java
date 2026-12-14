@@ -77,4 +77,74 @@ final class SelectPlanQueueTraceOracleTest {
         assertEquals(38880, edges);
         System.out.println("JAVA_READ_PLAN_HOST_ORACLE_PASS traces=7776 transitions=" + edges);
     }
+
+    @Test
+    void exhaustiveThreeChannelTracesPreserveFifoAndFairCredit() throws Exception {
+        int edges = 0;
+        for (int trace = 0; trace < 32768; trace++) {
+            var left = new ChannelRuntime.Channel<Integer>(2);
+            var right = new ChannelRuntime.Channel<Integer>(2);
+            var third = new ChannelRuntime.Channel<Integer>(2);
+            var channels = List.of(left, right, third);
+            var queues = List.of(new ArrayDeque<Integer>(), new ArrayDeque<Integer>(), new ArrayDeque<Integer>());
+            var plan = ChannelRuntime.SelectPlan.from(List.of(
+                    ChannelRuntime.read(left), ChannelRuntime.read(right), ChannelRuntime.read(third)));
+            int cursor = 0, serial = 0, bits = trace;
+            for (int step = 0; step < 5; step++) {
+                int action = bits % 8;
+                bits /= 8;
+                if (action < 3) {
+                    int payload = serial++;
+                    var queue = queues.get(action);
+                    boolean writable = queue.size() < 2;
+                    assertEquals(writable, channels.get(action).tryWrite(payload));
+                    if (writable) queue.addLast(payload);
+                } else if (action < 6) {
+                    int i = action - 3;
+                    assertEquals(Optional.ofNullable(queues.get(i).pollFirst()),
+                            channels.get(i).tryRead());
+                } else {
+                    int winner = -1;
+                    for (int offset = 0; offset < 3; offset++) {
+                        int i = (cursor + offset) % 3;
+                        if (!queues.get(i).isEmpty()) { winner = i; break; }
+                    }
+                    Integer payload = winner < 0 ? null : queues.get(winner).removeFirst();
+                    if (action == 6) {
+                        var observed = plan.trySelect(ChannelRuntime.SelectPolicy.FAIR);
+                        assertEquals(winner >= 0, observed.isPresent());
+                        if (winner >= 0) {
+                            assertEquals(winner, observed.orElseThrow().index());
+                            assertEquals(payload, observed.orElseThrow().value());
+                        }
+                    } else {
+                        var future = plan.selectAsync(ChannelRuntime.SelectPolicy.FAIR);
+                        if (winner < 0) {
+                            assertFalse(future.isDone());
+                            assertTrue(future.cancel(false));
+                            assertThrows(CancellationException.class, future::join);
+                        } else {
+                            var observed = future.get(5, TimeUnit.SECONDS);
+                            assertEquals(winner, observed.index());
+                            assertEquals(payload, observed.value());
+                            assertFalse(future.cancel(false));
+                        }
+                    }
+                    if (winner >= 0) cursor = (winner + 1) % 3;
+                }
+                assertEquals(0, left.pendingRegistrations());
+                assertEquals(0, right.pendingRegistrations());
+                assertEquals(0, third.pendingRegistrations());
+                edges++;
+            }
+            // Exact unconsumed suffix, not only the selected values.
+            for (int i = 0; i < 3; i++) {
+                for (int item : queues.get(i))
+                    assertEquals(item, channels.get(i).tryRead().orElseThrow());
+                assertTrue(channels.get(i).tryRead().isEmpty());
+            }
+        }
+        assertEquals(163840, edges);
+        System.out.println("JAVA_READ_PLAN_THREE_CASE_HOST_ORACLE_PASS traces=32768 transitions=" + edges);
+    }
 }

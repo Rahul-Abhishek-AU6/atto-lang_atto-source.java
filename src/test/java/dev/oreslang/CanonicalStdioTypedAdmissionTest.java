@@ -70,4 +70,26 @@ final class CanonicalStdioTypedAdmissionTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(source)));
     }
 
+
+    @Test void ordinaryBufferedLineAndStderrAliasesRemainCheckOnly() {
+        for (String endpoint : new String[]{"stdio.out", "process.stdout", "stdio.err", "process.stderr"}) {
+            for (String method : new String[]{"write", "write_line"}) {
+                String call = endpoint + "." + method;
+                String source = "fnc leaf(string msg): void { " + call + "(msg); return; } "
+                        + "fnc middle(): void { leaf(\"message\"); return; } fnc root(): int { middle(); return 42; }";
+                assertDoesNotThrow(() -> checkOnly(source), call);
+                var gated = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(source)), call);
+                assertTrue(gated.getMessage().contains("STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED"), gated.getMessage());
+                for (String args : new String[]{"", "42", "\"a\", \"b\""}) {
+                    var invalid = assertThrows(IllegalArgumentException.class,
+                            () -> checkOnly("fnc f(): void { " + call + "(" + args + "); return; }"), call);
+                    assertTrue(invalid.getMessage().contains("canonical buffered stdio"), invalid.getMessage());
+                }
+                String loan = "fnc bad(borrow int x): void { leaf(); return; } "
+                        + "fnc leaf(): void { " + call + "(\"x\"); return; }";
+                var unsafe = assertThrows(IllegalArgumentException.class, () -> checkOnly(loan), call);
+                assertTrue(unsafe.getMessage().contains("borrow"), unsafe.getMessage());
+            }
+        }
+    }
 }

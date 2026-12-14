@@ -1402,7 +1402,15 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private TailInvokable tailCallable(Invokable callable) {
-            return new TailCallable(this, callable);
+            return new TailCallable(this, callable, true);
+        }
+
+        private TailInvokable namedFunctionValue(Ast.FunctionDecl fn) {
+            // Retain declared result semantics for reified source functions.
+            // Only the internal task result of a non-Future source function
+            // uses the existing source-continuation delivery path.
+            return new TailCallable(this, args -> callFunctionRaw(fn, objectArguments(args)),
+                    fn.async() || fn.returnType().name().equals("Future"));
         }
 
         private Runnable actorEndCleanup(List<Object> args) {
@@ -7208,7 +7216,8 @@ public final class OresEvalRootNode extends RootNode {
                                 || ((Ast.MethodDecl) invocation.target()).returnType().name().equals("Future");
                 // Builtin Future-returning APIs are values, not suspended
                 // guest source calls. Their consumers explicitly await them.
-                case INVOKABLE -> true;
+                case INVOKABLE -> !(invocation.target() instanceof TailCallable callable)
+                        || callable.declaredFuture();
             };
         }
 
@@ -10322,7 +10331,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    return namedFunctionValue(fn);
                 }
                 if (name.name().equals("to_string")) return (Invokable) args -> {
                     requireOne(args, "to_string");
@@ -13476,7 +13485,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    yield tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    yield namedFunctionValue(fn);
                 }
                 case CLASS -> {
                     Ast.ClassDecl klass = findClass(name);
@@ -13540,7 +13549,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return namedFunctionValue(fn);
             }
             for (Ast.ModuleDecl candidate : program.modules()) {
                 if (!candidate.name().equals(Parser.ROOT_MODULE)
@@ -13731,7 +13740,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return namedFunctionValue(fn);
             }
 
             for (Ast.Decl decl : module.declarations()) {
@@ -15060,7 +15069,7 @@ public final class OresEvalRootNode extends RootNode {
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
 
-    private record TailCallable(Evaluator owner, Invokable delegate) implements TailInvokable {
+    private record TailCallable(Evaluator owner, Invokable delegate, boolean declaredFuture) implements TailInvokable {
         @Override public Object call(List<Object> arguments) {
             return delegate.call(arguments);
         }

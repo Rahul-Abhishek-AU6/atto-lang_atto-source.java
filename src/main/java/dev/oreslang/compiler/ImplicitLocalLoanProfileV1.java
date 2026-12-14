@@ -117,6 +117,9 @@ final class ImplicitLocalLoanProfileV1 {
                         throw unsupported("explicit local class operation required");
                     referent = locals.get(name.name()).referent();
                     loan = op.operation().equals("borrow");
+                    // The parser normalizes const mut to VAL. Existing explicit
+                    // VAL shared loans remain valid; the Borrow type, not the
+                    // binding flag, controls referent authority.
                     if (loan && (binding.kind() == Ast.BindingKind.LET
                             || binding.kind() == Ast.BindingKind.CONST && binding.mutableReferent()
                             || declared != null && declared.isBorrow() && declared.mutableBorrow()))

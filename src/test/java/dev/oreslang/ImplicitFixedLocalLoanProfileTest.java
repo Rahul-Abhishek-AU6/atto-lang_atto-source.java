@@ -63,11 +63,24 @@ final class ImplicitFixedLocalLoanProfileTest {
                 "fnc bad(): Borrow<Cell> { const Cell v = new Cell(); const Cell y = v; return y; } pub fnc main(): int { return 0; }"));
         assertTrue(failure.getMessage().contains("E_LIFETIME") && failure.getMessage().contains("escape"),failure::getMessage);
     }
-    @Test void explicitSharedLoanCannotAcquireMutableBinding() {
+    @Test void explicitSharedLoanThroughValOrConstMutStaysReadonly() throws Exception {
+        for (String spelling : new String[]{"val", "const mut"}) {
+            assertEquals(42, execute(program("const mut Cell v = new Cell(); " + spelling +
+                " Cell y = borrow! v; return v.number+y.number;")));
+            var failure = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(program(
+                    "const mut Cell v = new Cell(); " + spelling +
+                    " Cell y = borrow! v; y.number = 42; return y.number;")));
+            assertTrue(failure.getMessage().contains("E_MUTABILITY") &&
+                failure.getMessage().contains("immutable borrow"),failure::getMessage);
+        }
+    }
+    @Test void ownerReturnWithLiveLoanRejected() {
         var failure = assertThrows(IllegalArgumentException.class, () ->
-            OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(program(
-                "const mut Cell v = new Cell(); const mut Cell y = borrow! v; y.number = 42; return y.number;")));
-        assertTrue(failure.getMessage().contains("E_BORROW"),failure::getMessage);
+            OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(CLASS+
+                "fnc bad(): Cell { const Cell v = new Cell(); const Cell y = v; return v; } pub fnc main(): int { return 0; }"));
+        assertTrue(failure.getMessage().contains("E_BORROW") &&
+            failure.getMessage().contains("borrowed"),failure::getMessage);
     }
     @Test void unsupportedControlFlowAndCallsFailClosed() {
         for(String body: new String[]{

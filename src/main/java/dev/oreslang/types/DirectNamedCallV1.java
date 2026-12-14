@@ -51,6 +51,25 @@ public final class DirectNamedCallV1 {
         }
         return CheckedCallPlan.required(target.parameters().stream().map(Ast.Param::name).toList(), inputs);
     }
+    /**
+     * Replay shape only for the exact source pun objects already admitted by
+     * a checker-issued, program-local dispatch plan. This does not prove types
+     * or authorize execution and never replaces the checker entry point.
+     */
+    public static CheckedCallPlan replayCheckedShape(Ast.CallExpr call, Ast.FunctionDecl target,
+            List<Ast.NamedArgExpr> checkedPuns) {
+        List<Ast.NamedArgExpr> sourcePuns = call.arguments().stream()
+                .filter(a -> a instanceof Ast.NamedArgExpr n && n.pun())
+                .map(a -> (Ast.NamedArgExpr) a).toList();
+        if (sourcePuns.size() != checkedPuns.size())
+            throw new IllegalArgumentException("checked pun provenance count mismatch");
+        for (int i = 0; i < sourcePuns.size(); i++) {
+            if (sourcePuns.get(i) != checkedPuns.get(i))
+                throw new IllegalArgumentException("checked pun provenance identity mismatch");
+        }
+        return bind(call, target, n -> checkedPuns.stream().anyMatch(p -> p == n));
+    }
+
     public static List<Ast.Expr> sourceArguments(Ast.CallExpr call) {
         return call.arguments().stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
     }

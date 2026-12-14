@@ -31,11 +31,12 @@ final class NamedCallSyntaxGateTest {
     }
 
     @Test
-    void shorthandUsesTheSameNamedArgumentAstAsExplicitValues() {
+    void shorthandRetainsUnresolvedPunRoleUntilTypeChecking() {
         String prefix = "fnc f(int a, int b): int { return a + b; } ";
-        for (String source : new String[] {
-                "fnc caller(int a, int b): int { return f(:b, :a); }",
-                "fnc caller(int a, int b): int { return f(b: b, a: a); }" }) {
+        for (boolean pun : new boolean[] {true, false}) {
+            String source = pun
+                    ? "fnc caller(int a, int b): int { return f(:b, :a); }"
+                    : "fnc caller(int a, int b): int { return f(b: b, a: a); }";
             Ast.Program program = Parser.parse(prefix + source);
             Ast.FunctionDecl caller = (Ast.FunctionDecl)
                     program.modules().getFirst().declarations().get(1);
@@ -43,14 +44,20 @@ final class NamedCallSyntaxGateTest {
             Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class, returned.value());
             Ast.NamedArgExpr first = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().get(0));
             Ast.NamedArgExpr second = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().get(1));
-            assertTrue(first.equals(new Ast.NamedArgExpr("b", new Ast.NameExpr("b"))));
-            assertTrue(second.equals(new Ast.NamedArgExpr("a", new Ast.NameExpr("a"))));
+            assertTrue(first.equals(new Ast.NamedArgExpr("b", new Ast.NameExpr("b"), pun)));
+            assertTrue(second.equals(new Ast.NamedArgExpr("a", new Ast.NameExpr("a"), pun)));
+            if (pun) {
+                Ast.FunctionDecl target = (Ast.FunctionDecl)
+                        program.modules().getFirst().declarations().getFirst();
+                assertThrows(IllegalArgumentException.class, () ->
+                        dev.oreslang.types.DirectNamedCallV1.bind(call, target));
+            }
         }
     }
 
     @Test
     void malformedShorthandFailsClosed() {
-        for (String args : new String[] {":a, a: 2", "a: 1, :a", ":a, 2",
+        for (String args : new String[] {":a, 2",
                 ":a + 1, :b", ":a.b, :b", ":42, :b", ":, :b"}) {
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(
                     "fnc f(int a, int b): int { return a + b; } "

@@ -82,6 +82,14 @@ final class ImplicitFixedLocalLoanProfileTest {
         assertTrue(failure.getMessage().contains("E_BORROW") &&
             failure.getMessage().contains("borrowed"),failure::getMessage);
     }
+    @Test void ownerReturnAfterLexicalLoanEndsAccepted() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(CLASS+
+            "fnc good(): Cell { const Cell v = new Cell(); block { const Cell y = v; } return v; } pub fnc main(): int { return 0; }"));
+    }
+    @Test void unrelatedLoanDoesNotFenceAnotherOwner() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckImplicitLocalLoansV1(CLASS+
+            "fnc good(): Cell { const Cell a = new Cell(); const Cell b = new Cell(); const Cell y = a; return b; } pub fnc main(): int { return 0; }"));
+    }
     @Test void unsupportedControlFlowAndCallsFailClosed() {
         for(String body: new String[]{
             "const Cell v = new Cell(); const Cell y = v; if true then return y.number; fi return 0;",

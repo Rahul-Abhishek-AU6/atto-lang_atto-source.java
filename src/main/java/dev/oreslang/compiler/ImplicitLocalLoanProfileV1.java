@@ -16,7 +16,7 @@ import java.util.Set;
  * the legacy consuming binding interpretation.
  */
 final class ImplicitLocalLoanProfileV1 {
-    private record Local(Ast.TypeRef referent, boolean loan) {}
+    private record Local(Ast.TypeRef referent, boolean loan, String root) {}
     private final Set<String> classes = new HashSet<>();
     private int budget = 4096;
 
@@ -96,6 +96,7 @@ final class ImplicitLocalLoanProfileV1 {
                 Ast.TypeRef declared = binding.declaredType();
                 Ast.TypeRef referent = declared;
                 boolean loan = false;
+                String root = binding.name();
                 if (init instanceof Ast.NameExpr name && locals.containsKey(name.name())
                         && nominal(locals.get(name.name()).referent())) {
                     referent = locals.get(name.name()).referent();
@@ -104,6 +105,7 @@ final class ImplicitLocalLoanProfileV1 {
                     if (declared != null && !declared.equals(referent))
                         throw unsupported("implicit loan referent mismatch");
                     loan = true;
+                    root = locals.get(name.name()).root();
                     init = new Ast.RuntimeCallExpr("borrow", List.of(init));
                 } else if (init instanceof Ast.NewExpr created) {
                     referent = created.type();
@@ -117,6 +119,7 @@ final class ImplicitLocalLoanProfileV1 {
                         throw unsupported("explicit local class operation required");
                     referent = locals.get(name.name()).referent();
                     loan = op.operation().equals("borrow");
+                    if (loan) root = locals.get(name.name()).root();
                     // The parser normalizes const mut to VAL. Existing explicit
                     // VAL shared loans remain valid; the Borrow type, not the
                     // binding flag, controls referent authority.
@@ -136,7 +139,7 @@ final class ImplicitLocalLoanProfileV1 {
                     // retains the exact int/bool distinction and validates it.
                     referent = declared == null ? Ast.TypeRef.simple("int") : declared;
                 }
-                locals.put(binding.name(), new Local(referent, loan));
+                locals.put(binding.name(), new Local(referent, loan, root));
                 Ast.TypeRef emittedType = loan ? Ast.TypeRef.borrowed(referent, false) : declared;
                 result.add(new Ast.BindingStmt(binding.kind(), emittedType, binding.name(),
                     init, binding.mutableReferent(), binding.inferredTypeName()));
@@ -146,8 +149,15 @@ final class ImplicitLocalLoanProfileV1 {
                 // Preserve owned-return checking for a direct class alias.
                 if (returned.value() instanceof Ast.NameExpr name && locals.containsKey(name.name())
                         && nominal(locals.get(name.name()).referent())) {
-                    if (locals.get(name.name()).loan())
+                    Local returnedLocal = locals.get(name.name());
+                    if (returnedLocal.loan())
                         throw new IllegalArgumentException("Atto ownership error: E_LIFETIME: local borrowed value cannot escape its owner through return");
+                    // Conservative lexical cut: no owner escape with a loan in
+                    // the current scope, even if an older checker shortens an
+                    // unused loan. Each reborrow retains its original root.
+                    if (locals.values().stream().anyMatch(local -> local.loan()
+                            && local.root().equals(returnedLocal.root())))
+                        throw new IllegalArgumentException("Atto ownership error: E_BORROW: cannot return owner while lexically borrowed");
                     result.add(statement);
                 } else {
                     scalarExpression(returned.value(), locals, depth+1);

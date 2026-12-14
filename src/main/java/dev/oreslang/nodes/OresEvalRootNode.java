@@ -3290,6 +3290,27 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (expressionContainsPotentialSuspension(call.callee(), seen)) return true;
                 if (call.callee() instanceof Ast.MemberExpr member) {
+                    // A qualified module call can enter a recursive or
+                    // cooperative source function just like an unqualified
+                    // call. The local class-method scan below cannot see
+                    // module functions. Use this lookup only to promote the
+                    // caller, never as authority to dispatch a shadowed name.
+                    if (member.receiver() instanceof Ast.NameExpr moduleName) {
+                        Ast.ModuleDecl module = modules.get(moduleName.name());
+                        if (module != null) {
+                            for (Ast.Decl declaration : module.declarations()) {
+                                if (declaration instanceof Ast.FunctionDecl target
+                                        && target.name().equals(member.member())
+                                        && target.parameters().size() == call.arguments().size()
+                                        && !target.generator()
+                                        && (target.async() || target.suspends()
+                                            || target.actorKind() != Ast.ActorKind.NONE
+                                            || functionContainsPotentialSuspension(target, seen))) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                     // Resolve local method families conservatively across
                     // overrides, without turning every builtin call into a task.
                     // Declaration aliases refer to the same AST object. Structural

@@ -94,10 +94,33 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS continuation gate: both orders, cross/stale token, abandonment, EOF, transport failure, revoke");
     }
 
+
+    private static void queuedWakeAuthority(){
+        for(int outcome:new int[]{0,1,2}){
+            var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);
+            var a=g.begin();var p=g.drive();check(g.retire(a.token()));
+            check(g.completeChunk(p.ticket(),outcome==0?new byte[]{88,10}:null,outcome==2)==ACCEPTED);
+            if(outcome!=2)check(g.drive().action()==PUBLISHED);
+            var queued=g.wakeToken();check(queued==a.token());
+            g.revoke();check(g.wakeToken()==null&&g.quiescent());
+            check(g.dispatch(queued).status()==STALE_LEASE&&!g.retire(queued));
+            check(g.begin().result().status()==REVOKED);
+        }
+        var g=new StdinDescriptorBroker.StdinReadContinuation(8,8);
+        var a=g.begin();var p=g.drive();check(g.retire(a.token()));
+        check(g.completeChunk(p.ticket(),new byte[]{65,10,66,10},false)==ACCEPTED&&g.drive().action()==PUBLISHED);
+        var queued=g.wakeToken();check(queued==a.token()&&g.dispatch(queued).record().equals("A"));
+        var b=g.begin();check(b.result().status()==PENDING&&g.drive().action()==PUBLISHED&&g.retire(b.token()));
+        check(g.dispatch(queued).status()==STALE_LEASE&&!g.retire(queued)&&g.wakeToken()==b.token());
+        check(g.dispatch(b.token()).record().equals("B"));g.revoke();check(g.quiescent());
+        System.out.println("PASS queued wake revocation and successor authority");
+    }
+
     public static void main(String[] args) throws java.io.IOException {
         if(args.length>0){actualPipe();return;}
         continuationGate();
         levelWake();
+        queuedWakeAuthority();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {
             var b=new StdinDescriptorBroker(8,16); var a=b.claim(STREAM).token();

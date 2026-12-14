@@ -5265,17 +5265,17 @@ public final class TypeChecker {
                 if (call.typeArgumentsPresent() || call.arguments().size() != 1
                         || call.arguments().getFirst() instanceof Ast.SpreadExpr
                         || call.arguments().getFirst() instanceof Ast.NamedArgExpr) {
-                    throw new IllegalArgumentException("canonical stdout.write requires one positional string");
+                    throw new IllegalArgumentException("canonical buffered stdio requires one positional string");
                 }
                 Type actual = typeOf(call.arguments().getFirst(), env, generics, self);
                 // String literals retain their precise type until contextual
                 // widening. Do not accept unknown, borrowed or arbitrary
                 // string-convertible values at this parking boundary.
                 if (!isStringLike(actual)) {
-                    throw new IllegalArgumentException("canonical stdout.write requires owned string");
+                    throw new IllegalArgumentException("canonical buffered stdio requires owned string");
                 }
                 if (!canonicalStdoutCheckOnly) {
-                    throw new IllegalArgumentException("STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED: canonical stdout.write is check-only");
+                    throw new IllegalArgumentException("STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED: canonical buffered stdio write/write_line is check-only");
                 }
                 canonicalStdoutSites.add(call);
                 return Primitive.VOID;
@@ -8781,13 +8781,19 @@ public final class TypeChecker {
         }
     }
 
+    // Retain the existing check-only lane and its identity-indexed parking sites.
+    // Resolve only canonical built-in names; never grant a shadowed receiver
+    // an ambient process I/O capability or bypass ordinary method checking.
     private boolean canonicalStdoutCall(Ast.CallExpr call, Env env) {
-        if (!(call.callee() instanceof Ast.MemberExpr write) || !write.member().equals("write")
+        if (!(call.callee() instanceof Ast.MemberExpr write)
+                || !Set.of("write", "write_line").contains(write.member())
                 || !(write.receiver() instanceof Ast.MemberExpr endpoint)
                 || !(endpoint.receiver() instanceof Ast.NameExpr root)
                 || env.lookup(root.name()) != null) return false;
         return canonicalStdoutRoot(root.name(), env)
-                && canonicalStdoutEndpoint(root.name(), endpoint.member());
+                && (canonicalStdoutEndpoint(root.name(), endpoint.member())
+                    || root.name().equals("stdio") && endpoint.member().equals("err")
+                    || root.name().equals("process") && endpoint.member().equals("stderr"));
     }
 
     private boolean canonicalStdoutRoot(String name, Env env) {

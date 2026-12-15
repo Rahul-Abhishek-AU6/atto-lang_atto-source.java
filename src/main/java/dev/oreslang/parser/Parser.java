@@ -12703,6 +12703,9 @@ public final class Parser {
     // Reuse the existing checked mutable-borrow AST; do not grant authority
     // in the parser or extend general unary/aggregate expression syntax.
     private Ast.Expr parseCallArgumentValue(boolean named) {
+        // The explicit compatibility alias mut borrow! is already checked
+        // by the unary ownership path. Do not consume it as bare mut sugar.
+        if (check(MUT) && hasBangOwnershipAlias()) return parseExpression();
         if (match(MUT)) {
             Token owner = consume(IDENT, "expected named owner after mutable call argument");
             if (!check(COMMA) && !check(RPAREN)) {

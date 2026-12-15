@@ -3877,7 +3877,17 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.DestructureStmt destructure) {
-            Type source = deref(typeOf(destructure.initializer(), env, generics, self));
+            Type original = typeOf(destructure.initializer(), env, generics, self);
+            if (dev.oreslang.parser.Parser.isTuplePipePatternRoot(destructure.initializer())) {
+                if (!(original instanceof Tuple tuple) || tuple.kind() != TupleKind.TUPLE
+                        || tuple.elements().size() != destructure.bindings().size()
+                        || tuple.elements().stream().anyMatch(t -> t != Primitive.INT)
+                        || destructure.kind() != Ast.DestructureKind.SEQUENCE
+                        || destructure.bindings().stream().anyMatch(b -> b.rest() || b.mutableReferent()
+                                || (!b.isDiscard() && b.kind() != Ast.BindingKind.VAL)))
+                    throw new IllegalArgumentException("E_TUPLE_PATTERN: exact flat int tuple required");
+            }
+            Type source = deref(original);
             if (destructure.kind() == Ast.DestructureKind.SEQUENCE) {
                 List<Type> elementTypes = sequenceDestructureTypes(source, destructure.bindings());
                 for (int i = 0; i < destructure.bindings().size(); i++) {
@@ -9843,6 +9853,13 @@ public final class TypeChecker {
                             "non-void pipeline block lambda must explicitly return on every path");
                 }
                 result = declaredResult;
+            } else if (dev.oreslang.parser.Parser.hasTuplePipePatternReturn(lambda.blockBody())) {
+                if (arity != 1) throw new IllegalArgumentException("E_TUPLE_PATTERN: one root required");
+                Env patternEnv = new Env(bodyEnv);
+                checkStatementsInExistingScope(lambda.blockBody().subList(0,1), patternEnv, generics, Primitive.VOID, self);
+                Ast.ReturnStmt returned = (Ast.ReturnStmt) lambda.blockBody().getLast();
+                result = typeOf(returned.value(), patternEnv, generics, self);
+                checkCallableBlock(lambda.blockBody(), bodyEnv, generics, result, self);
             } else if (lambda.blockBody().size() == 1
                     && lambda.blockBody().getFirst() instanceof Ast.ReturnStmt returned
                     && returned.value() != null) {

@@ -48,7 +48,7 @@ final class ActorCombinationAuthorityTest {
                 assertThrows(CancellationException.class,()->p.tryRead(0,authority));denied.countDown();
             });
             actor.send("start");assertTrue(captured.await(5,TimeUnit.SECONDS));
-            try{actor.stop();}finally{release.countDown();}
+            try{assertTrue(runtime.cancel(actor));}finally{release.countDown();}
             assertTrue(denied.await(5,TimeUnit.SECONDS));assertTrue(actor.awaitTermination(5,TimeUnit.SECONDS));
             assertEquals(1,a.size());assertEquals(1,b.size());
         }
@@ -71,8 +71,8 @@ final class ActorCombinationAuthorityTest {
             actor.send("start");assertTrue(entered.await(5,TimeUnit.SECONDS));
             var executor=Executors.newSingleThreadExecutor();
             try{
-                executor.submit(()->{actor.stop();stopped.countDown();});
-                assertTrue(stopped.await(5,TimeUnit.SECONDS),"STOP cannot wait for lifecycle-held callback");
+                executor.submit(()->{assertTrue(runtime.cancel(actor));stopped.countDown();});
+                assertTrue(stopped.await(5,TimeUnit.SECONDS),"structured STOP admission cannot wait for lifecycle-held callback");
                 assertEquals(1,a.size());assertEquals(0,b.size());
             }finally{release.countDown();executor.shutdownNow();}
             assertTrue(actor.awaitTermination(5,TimeUnit.SECONDS));

@@ -15,6 +15,16 @@ public final class Parser {
     public static final String IMPORTS_NAMESPACE = "$imports$";
     /** Marker for `use default namespace(n);`, resolved against the source path. */
     public static final String DERIVED_NAMESPACE_PREFIX = "$default$";
+    // One unspellable root preserves tuple evaluation and callable arity.
+    public static final String TUPLE_PIPE_PATTERN_ROOT = "$tuple_pipe_pattern$";
+    public static boolean isTuplePipePatternRoot(Ast.Expr expression) {
+        return expression instanceof Ast.NameExpr name && name.name().startsWith(TUPLE_PIPE_PATTERN_ROOT);
+    }
+    public static boolean hasTuplePipePatternReturn(List<Ast.Stmt> body) {
+        return body != null && body.size() == 2
+                && body.getFirst() instanceof Ast.DestructureStmt d && isTuplePipePatternRoot(d.initializer())
+                && body.getLast() instanceof Ast.ReturnStmt ret && ret.value() != null;
+    }
 
     public enum AttoCallableVersion { V1, V2 }
 
@@ -549,6 +559,8 @@ public final class Parser {
         // Literal strings, template text and #unsafe symbols are data, not
         // executable identifier tokens.
         for (Token token : this.tokens) {
+            if (token.type() == IDENT && token.lexeme().startsWith(TUPLE_PIPE_PATTERN_ROOT))
+                throw error(token, "compiler-owned tuple pattern root");
             if (token.type() == UNSAFE ||
                     (token.type() == IDENT && "unsafe".equals(token.lexeme()))) {
                 throw error(token, "unsafe is reserved until checked unsafe effects and backend lowering exist");
@@ -12546,6 +12558,51 @@ public final class Parser {
         return parsePipeLambda(nonLexical, inlinePipelineStage, null);
     }
 
+    // Distinguish a complete tuple pattern from an ordinary grouped parameter type.
+    private boolean tuplePipePatternAhead() {
+        if (!check(LPAREN)) return false;
+        int depth = 0;
+        for (int i = current; i < tokens.size(); i++) {
+            Token.Type t = tokens.get(i).type();
+            if (t == LPAREN) depth++;
+            else if (t == RPAREN && --depth == 0)
+                return i + 1 < tokens.size() && tokens.get(i + 1).type() == PIPE;
+        }
+        return false;
+    }
+
+    private Ast.LambdaExpr parseTuplePipePattern(boolean nonLexical) {
+        String root = TUPLE_PIPE_PATTERN_ROOT + current;
+        consume(LPAREN, "expected tuple pattern");
+        List<Ast.DestructureBinding> bindings = new ArrayList<>();
+        java.util.Set<String> names = new java.util.HashSet<>(java.util.Set.of("self", "arguments"));
+        boolean comma = false;
+        while (!check(RPAREN)) {
+            if (bindings.size() >= 8) throw error(peek(), "E_TUPLE_PATTERN: scalar profile arity limit");
+            String name = consume(IDENT, "expected flat tuple pattern binding").lexeme();
+            if (match(COLON)) {
+                if (name.equals("_")) throw error(previous(), "E_TUPLE_PATTERN: typed discard");
+                Token type = consume(IDENT, "expected int leaf type");
+                if (!type.lexeme().equals("int")) throw error(type, "E_TUPLE_PATTERN: scalar profile requires int");
+            }
+            if (!name.equals("_") && !names.add(name))
+                throw error(previous(), "E_TUPLE_PATTERN: duplicate or reserved binding");
+            bindings.add(name.equals("_") ? Ast.DestructureBinding.discard()
+                    : new Ast.DestructureBinding(Ast.BindingKind.VAL, name, false, false));
+            if (!match(COMMA)) break;
+            comma = true;
+        }
+        consume(RPAREN, "expected closing tuple pattern");
+        if (bindings.size() == 1 && !comma)
+            throw error(previous(), "E_TUPLE_PATTERN: singleton requires trailing comma");
+        consume(PIPE, "expected closing pattern pipe");
+        consume(ARROW, "expected tuple pattern arrow");
+        Ast.Expr value = parseConditional();
+        return new Ast.LambdaExpr(List.of(new Ast.Param(Ast.TypeRef.inferred(),root,false,false)), null,
+                List.of(new Ast.DestructureStmt(Ast.DestructureKind.SEQUENCE,bindings,new Ast.NameExpr(root)),
+                        new Ast.ReturnStmt(value)),nonLexical);
+    }
+
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage,
             Ast.TypeRef leadingResult) {
         if (leadingResult == null && !nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
@@ -12555,6 +12612,8 @@ public final class Parser {
             return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
         }
         consume(PIPE, "expected '|'");
+        if (canonicalAttoSource && inlinePipelineStage && leadingResult == null && tuplePipePatternAhead())
+            return parseTuplePipePattern(nonLexical);
         List<Ast.Param> params = new ArrayList<>();
         if (!check(PIPE)) {
             do {

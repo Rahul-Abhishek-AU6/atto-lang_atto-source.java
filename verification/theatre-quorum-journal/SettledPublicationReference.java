@@ -37,7 +37,42 @@ public final class SettledPublicationReference {
         return verify(PUBLISHER,publication(s,proof),sig);
     }
     private static void require(boolean ok){if(!ok)throw new AssertionError("settlement publication mismatch");}
+
+    // Cross-backend witness for the fixed Raft reservation authority v2.
+    private static byte[] reservationMessage(String scope,int id,int read,String decision){
+        return bytes("atto-reservation-reference-v2/"+scope+"/"+id+"/"+read+"/"+decision);
+    }
+    private static boolean certificate(String scope,int id,int read,String decision,String[] keys,int[] voters,byte[][] votes)throws Exception{
+        if(scope.length()!=64||id<0||id>1||read<1||read>3||(!decision.equals("commit")&&!decision.equals("abort"))||voters.length<3||voters.length>5||voters.length!=votes.length)return false;
+        int seen=0;
+        for(int i=0;i<voters.length;i++){
+            int v=voters[i];if(v<1||v>5||(seen&(1<<(v-1)))!=0)return false;seen|=1<<(v-1);
+            if(!verify(keys[v-1],reservationMessage(scope,id,read,decision),votes[i]))return false;
+        }return true;
+    }
+    private static void reservationCertificateTest()throws Exception{
+        String scope="f5a5c89b9dc480de4742fc69e22dbebd441ffe8548da5c73d8cff2af2ce03a61",foreign=HEX.formatHex(hash(bytes("foreign-instance")));
+        String[] keys={KEYS[0],KEYS[1],KEYS[2],"ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c","6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfcd80505bf1"};
+        byte[][] all=new byte[5][];for(int i=0;i<5;i++)all[i]=sign(i+1,reservationMessage(scope,0,3,"commit"));
+        require(HEX.formatHex(all[0]).equals("3cd0f806079bfe410edfc9f80325e50bd2f34c29498022067edd017ac4bb73ce8c41620ad6d1ed899f23cd827d8edf1bf5dc7a7fa37669d33bdebc25342b2703"));
+        for(int mask=0;mask<32;mask++){
+            int n=Integer.bitCount(mask),k=0;int[] voters=new int[n];byte[][] votes=new byte[n][];
+            for(int i=0;i<5;i++)if((mask&(1<<i))!=0){voters[k]=i+1;votes[k++]=all[i];}
+            require(certificate(scope,0,3,"commit",keys,voters,votes)==(n>=3));
+        }
+        int[] voters={1,2,3};byte[][] proof={all[0],all[1],all[2]};
+        require(!certificate(foreign,0,3,"commit",keys,voters,proof));
+        require(!certificate(scope,1,3,"commit",keys,voters,proof));
+        require(!certificate(scope,0,2,"commit",keys,voters,proof));
+        require(!certificate(scope,0,3,"abort",keys,voters,proof));
+        require(!certificate(scope,0,3,"commit",keys,new int[]{1,1,3},proof));
+        for(int bit=0;bit<512;bit++){byte[] bad=all[1].clone();bad[bit/8]^=(byte)(1<<(bit%8));require(!certificate(scope,0,3,"commit",keys,voters,new byte[][]{all[0],bad,all[2]}));}
+        byte[][] abort={sign(1,reservationMessage(scope,0,3,"abort")),sign(2,reservationMessage(scope,0,3,"abort")),sign(3,reservationMessage(scope,0,3,"abort"))};
+        require(certificate(scope,0,3,"abort",keys,voters,abort));require(!certificate(scope,0,3,"commit",keys,voters,abort));
+        System.out.println("RESERVATION_INSTANCE_CERTIFICATE_PASS subsets=32 bitflips=512 cross_scope=4 abort=1 guest_atto=0");
+    }
     public static void main(String[] args)throws Exception{
+        reservationCertificateTest();
         byte[] plan=hash(bytes("fixture committed plan"));
         var s=new Scope(plan,hash(cat(bytes("atto-fixture-event-v1\0"),plan)),hash(bytes("committed transfer")));
         byte[] proof=cat(sign(1,settlement(s,1)),sign(2,settlement(s,2)),sign(3,settlement(s,3)));

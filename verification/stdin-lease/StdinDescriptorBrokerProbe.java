@@ -273,6 +273,42 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay");
     }
 
+
+    private static void sharedDescriptorGate(){
+        for(boolean retireFirst:new boolean[]{false,true}){
+            var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);var a=g.beginRead();
+            check(a.result().status()==PENDING&&g.open().status()==READ_BUSY&&g.beginRead().result().status()==READ_BUSY);
+            var physical=g.drive();check(physical.action()==READ_CHUNK);
+            if(retireFirst)check(g.retire(a.token()));
+            check(g.abandon(a.token())&&g.dispatch(a.token()).status()==STALE_LEASE);
+            if(!retireFirst)check(g.open().status()==READ_BUSY&&g.retire(a.token()));
+            var s=g.open();check(s.status()==OK&&g.beginRead().result().status()==CONSUMER_BUSY);
+            var b=g.reserveNext(s.token());check(b.result().status()==PENDING&&b.token()!=a.token());
+            check(g.drive().action()==IDLE&&!g.retire(a.token()));
+            check(g.completeChunk(physical.ticket(),new byte[]{97,10,98,10,99,10},false)==ACCEPTED);
+            check(g.drive().action()==PUBLISHED&&g.retire(b.token())&&g.dispatch(b.token()).record().equals("a"));
+            check(g.beginRead().result().status()==CONSUMER_BUSY&&g.close(s.token()));
+            var c=g.beginRead();check(c.result().status()==PENDING&&g.retire(c.token()));
+            check(g.drive().action()==PUBLISHED&&g.dispatch(c.token()).record().equals("b"));
+            var t=g.open();var d=g.next(t.token());check(d.result().status()==PENDING&&g.retire(d.token()));
+            check(g.drive().action()==PUBLISHED&&g.dispatch(d.token()).record().equals("c")&&g.close(t.token()));
+            var e=g.reserveRead();check(e.result().status()==PENDING&&g.retire(e.token()));var q=g.drive();
+            check(q.action()==READ_CHUNK&&g.completeChunk(q.ticket(),null,false)==ACCEPTED);
+            check(g.drive().action()==PUBLISHED&&g.dispatch(e.token()).status()==EOF);
+            var f=g.beginRead();check(f.result().status()==PENDING&&g.retire(f.token())&&g.dispatch(f.token()).status()==EOF);
+            g.revoke();check(g.quiescent());
+        }
+        var a=new StdinDescriptorBroker.StdinStreamContinuation(8,8);var b=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+        var x=a.reserveRead();var y=b.reserveRead();var ap=a.drive();var bp=b.drive();
+        check(a.completeChunk(ap.ticket(),new byte[]{120,10},false)==ACCEPTED&&a.drive().action()==PUBLISHED&&a.retire(x.token()));
+        check(b.completeChunk(bp.ticket(),new byte[]{121,10},false)==ACCEPTED&&b.drive().action()==PUBLISHED);
+        check(StdinDescriptorBroker.StdinStreamContinuation.commitPair(a,x.token(),b,y.token()).record().equals("x"));
+        check(b.open().status()==READ_BUSY&&b.retire(y.token()));var s=b.open();var z=b.reserveNext(s.token());
+        check(b.retire(z.token())&&b.dispatch(z.token()).record().equals("y")&&b.close(s.token()));
+        a.revoke();b.revoke();check(a.quiescent()&&b.quiescent());
+        System.out.println("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection");
+    }
+
     private static void persistentStreamGate(){
         var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
         var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
@@ -326,6 +362,7 @@ public class StdinDescriptorBrokerProbe {
         heldSelectTwoDescriptorLoserRetirement();
         streamDemandCancellation();
         pairSelectionCommit();
+        sharedDescriptorGate();
         persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {

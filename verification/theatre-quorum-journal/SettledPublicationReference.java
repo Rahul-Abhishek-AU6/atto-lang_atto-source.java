@@ -52,7 +52,7 @@ public final class SettledPublicationReference {
     }
     private static void reservationCertificateTest()throws Exception{
         String scope="f5a5c89b9dc480de4742fc69e22dbebd441ffe8548da5c73d8cff2af2ce03a61",foreign=HEX.formatHex(hash(bytes("foreign-instance")));
-        String[] keys={KEYS[0],KEYS[1],KEYS[2],"ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c","6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfcd80505bf1"};
+        String[] keys={KEYS[0],KEYS[1],KEYS[2],"ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c","6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1"};
         byte[][] all=new byte[5][];for(int i=0;i<5;i++)all[i]=sign(i+1,reservationMessage(scope,0,3,"commit"));
         require(HEX.formatHex(all[0]).equals("3cd0f806079bfe410edfc9f80325e50bd2f34c29498022067edd017ac4bb73ce8c41620ad6d1ed899f23cd827d8edf1bf5dc7a7fa37669d33bdebc25342b2703"));
         for(int mask=0;mask<32;mask++){

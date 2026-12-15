@@ -95,7 +95,17 @@ final class FunctionalTupleSharedGuestTest {
                 var e = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(c.source()), c.id());
                 assertNotNull(e.getMessage());
-                assertFalse(e.getMessage().isBlank());
+                String diagnostic = switch (c.id()) {
+                    case "reject-0" -> "E_TUPLE_PATTERN: duplicate or reserved binding";
+                    case "reject-1" -> "E_TUPLE_PATTERN: exact flat int tuple required";
+                    case "reject-2" -> "E_TUPLE_PATTERN: singleton requires trailing comma";
+                    case "reject-3" -> "unknown name '_'";
+                    case "reject-4", "reject-7" -> "E_TUPLE_PATTERN: exact int source provenance required";
+                    case "reject-5" -> "unknown name 'missing'";
+                    case "reject-6" -> "E_TUPLE_PATTERN: typed discard";
+                    default -> throw new AssertionError(c.id());
+                };
+                assertTrue(e.getMessage().contains(diagnostic), e::getMessage);
                 System.out.println("SHARED_TUPLE_DIAGNOSTIC "+c.id()+" "+e.getMessage().replace('\n',' '));
             } else {
                 var checked = OresCompiler.parseAndTypeCheckStrictAtto(c.source());
@@ -117,5 +127,44 @@ final class FunctionalTupleSharedGuestTest {
             System.out.println("SHARED_TUPLE_PASS "+c.kind()+" "+c.id()+" "+
                 hash("SHA-256",c.source().getBytes(StandardCharsets.UTF_8)));
         }));
+    }
+
+    @TestFactory
+    Stream<DynamicTest> exactWidthRejectionControls() {
+        return Stream.of(
+            "fnc probe(i32 x): int { return (x,2) |> |(_,b)| -> b; }",
+            "fnc probe(i64 x): int { return (1,x) |> |(a,_)| -> a; }",
+            "fnc probe(uint x): int { return (x,2) |> |(a,b)| -> b; }",
+            "fnc probe(Tuple[int,int] x): int { return x |> |(a,b)| -> a+b; }"
+        ).map(src -> DynamicTest.dynamicTest(src, () -> {
+            var failure=assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(src));
+            assertTrue(failure.getMessage().contains("E_TUPLE_PATTERN: exact int source provenance required"),
+                    failure::getMessage);
+        }));
+    }
+
+    @TestFactory
+    Stream<DynamicTest> scopeAndReturnWidthControls() {
+        return Stream.of(
+            "pub fnc main(): i32 { return (1,2) |> |(a,b)| -> a+b; }",
+            "pub fnc main(): i64 { return (1,2) |> |(a,b)| -> a+b; }"
+        ).map(src -> DynamicTest.dynamicTest(src, () -> {
+            var failure=assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(src));
+            assertTrue(failure.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                    failure::getMessage);
+        }));
+    }
+
+    @org.junit.jupiter.api.Test
+    void shadowedNameAndNestedPatternKeepLexicalScope() throws Exception {
+        String src="pub fnc main(): int { const int a=99; return (5,8) |> |(a,b)| -> ((a,2) |> |(a,b)| -> a*b)+b; }";
+        var checked=OresCompiler.parseAndTypeCheckStrictAtto(src);
+        try(var lease=OresLanguage.openPrecheckedProgram("shadowed.atto",src,checked);
+            Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+            assertEquals(18L,ctx.eval(Source.newBuilder(OresLanguage.ID,src,"shadowed.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong());
+        }
     }
 }

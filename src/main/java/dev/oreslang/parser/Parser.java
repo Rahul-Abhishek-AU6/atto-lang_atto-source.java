@@ -6144,11 +6144,21 @@ public final class Parser {
         }
 
         if (check(AT)) {
+            if (looksLikeLocalConstSigil()) {
+                advance(); // declaration-only const shorthand
+                return parseBindingStatement(List.of(), Ast.BindingKind.CONST, null);
+            }
             List<Ast.Annotation> annotations = parseAnnotations();
             if (!isBindingKind(peek().type())) {
                 throw error(peek(), "local annotations currently apply only to typed bindings");
             }
             return parseBindingStatement(annotations);
+        }
+        if (check(IDENT) && checkNext(AT)
+                && List.of("int", "bool", "string", "String").contains(peek().lexeme())) {
+            Ast.TypeRef type = parseTypeRef();
+            consume(AT, "expected local const sigil");
+            return parseBindingStatement(List.of(), Ast.BindingKind.CONST, type);
         }
         if (canonicalAttoSource && looksLikeLocalCaptureHeader()) {
             // Validate the real pattern syntax first. Never let an unsupported
@@ -7262,8 +7272,25 @@ public final class Parser {
         return expression;
     }
 
+    // Distinguish unambiguous local heads from real annotations without
+    // guessing by name, type resolution or rewriting lexer tokens globally.
+    private boolean looksLikeLocalConstSigil() {
+        if (!check(AT) || current + 1 >= tokens.size()) return false;
+        var first = tokens.get(current + 1).type();
+        if (first == MUT) return true;
+        if (first != IDENT || current + 2 >= tokens.size()) return false;
+        var second = tokens.get(current + 2).type();
+        if (second == EQUAL || second == COLON || second == AS) return true;
+        return second == IDENT && current + 3 < tokens.size()
+                && tokens.get(current + 3).type() == EQUAL;
+    }
+
     private Ast.BindingStmt parseBindingStatement(List<Ast.Annotation> annotations) {
-        Ast.BindingKind kind = parseBindingKind();
+        return parseBindingStatement(annotations, parseBindingKind(), null);
+    }
+
+    private Ast.BindingStmt parseBindingStatement(List<Ast.Annotation> annotations,
+                                                   Ast.BindingKind kind, Ast.TypeRef prefixType) {
         rejectConstTypeDeclaration(kind);
         boolean mutableReferent = parseReferentMutability(kind);
         // Ordinary local const mut is exactly val; normalize before any
@@ -7271,13 +7298,15 @@ public final class Parser {
         if (kind == Ast.BindingKind.CONST && mutableReferent) {
             kind = Ast.BindingKind.VAL;
         }
-        Ast.TypeRef type = null;
+        Ast.TypeRef type = prefixType;
         String name;
-        boolean functionShorthand = match(FNC);
+        boolean functionShorthand = prefixType == null && match(FNC);
         if (functionShorthand && (kind != Ast.BindingKind.CONST || mutableReferent)) {
             throw error(previous(), "lambda binding shorthand requires 'const fnc'");
         }
-        if (functionShorthand) {
+        if (prefixType != null) {
+            name = consume(IDENT, "expected binding name after typed const sigil").lexeme();
+        } else if (functionShorthand) {
             name = consume(IDENT, "expected function binding name").lexeme();
         } else if (canonicalAttoSource && check(IDENT) && checkNext(COLON_ASSIGN)) {
             throw error(tokens.get(current + 1), "E_PAIR_STORAGE_UNSUPPORTED: stored Pair bindings require nominal typed lowering");

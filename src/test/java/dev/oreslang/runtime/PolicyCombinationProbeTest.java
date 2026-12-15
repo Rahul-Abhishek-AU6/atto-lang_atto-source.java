@@ -98,4 +98,38 @@ final class PolicyCombinationProbeTest {
         }
         assertEquals(98304,traces);assertEquals(491520,transitions);
     }
+    @Test void serializedCarrierMigrationRetainsPublicationAuthority() throws Exception {
+        var a=new ChannelRuntime.Channel<Long>(1);var b=new ChannelRuntime.Channel<Long>(1);
+        var p=new ChannelRuntime.PolicyCombinationProbe(List.of(a.output(),b.output()),2,config(0,0,0),4,true);
+        var executor=java.util.concurrent.Executors.newSingleThreadExecutor();
+        var entered=new java.util.concurrent.CountDownLatch(1);
+        var release=new java.util.concurrent.CountDownLatch(1);
+        try {
+            assertEquals(ChannelRuntime.PolicyCombinationProbe.Kind.MISS,
+                executor.submit(()->p.tryRead(0)).get(5,java.util.concurrent.TimeUnit.SECONDS).kind());
+            assertTrue(a.tryWrite(1L));assertTrue(b.tryWrite(2L));
+            var writer=a.writeAsync(3L);
+            var reentry=new java.util.concurrent.atomic.AtomicBoolean();
+            writer.whenCompleteRuntime((v,e)->{
+                try { p.tryRead(0); } catch(IllegalStateException expected){reentry.set(true);}
+                entered.countDown();
+                try {
+                    if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timeout");
+                }catch(InterruptedException x){Thread.currentThread().interrupt();throw new AssertionError(x);}
+            });
+            var result=executor.submit(()->p.tryRead(0));
+            try{
+                assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                assertThrows(IllegalStateException.class,()->p.tryRead(0));
+            }finally{release.countDown();}
+            assertEquals(ChannelRuntime.PolicyCombinationProbe.Kind.VALUE,result.get(5,java.util.concurrent.TimeUnit.SECONDS).kind());
+            assertTrue(reentry.get());
+            assertTrue(b.tryWrite(4L));
+            assertEquals(ChannelRuntime.PolicyCombinationProbe.Kind.VALUE,p.tryRead(1).kind());
+            assertThrows(IllegalArgumentException.class,()->p.tryRead(0));
+            assertEquals(ChannelRuntime.PolicyCombinationProbe.Kind.MISS,p.tryRead(1).kind());
+            var affine=probe(List.of(a,b),2,config(0,0,0));
+            assertThrows(java.util.concurrent.ExecutionException.class,()->executor.submit(()->affine.tryRead(0)).get(5,java.util.concurrent.TimeUnit.SECONDS));
+        }finally{release.countDown();executor.shutdownNow();}
+    }
 }

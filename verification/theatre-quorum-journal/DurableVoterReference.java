@@ -47,7 +47,7 @@ public final class DurableVoterReference {
         if(b==0||proof.size()<3||proof.size()>5||fallback.length!=32)throw new IllegalArgumentException("quorum");
         Set<Integer> seen=new HashSet<>();Map<Long,byte[]> prior=new HashMap<>();long highest=0;byte[] selected=fallback;
         for(Vote v:proof){
-            if(v.ballot!=b||v.value.length!=32||!seen.add(v.id)||Long.compareUnsigned(v.prior,b)>0||!verify(v.id,message(1,v),v.sig))throw new IllegalArgumentException("proof");
+            if(v.ballot!=b||v.value.length!=32||v.prior==0&&!Arrays.equals(v.value,new byte[32])||!seen.add(v.id)||Long.compareUnsigned(v.prior,b)>0||!verify(v.id,message(1,v),v.sig))throw new IllegalArgumentException("proof");
             if(v.prior!=0){byte[] old=prior.putIfAbsent(v.prior,v.value);if(old!=null&&!Arrays.equals(old,v.value))throw new IllegalArgumentException("conflict");
                 if(Long.compareUnsigned(v.prior,highest)>0){highest=v.prior;selected=v.value;}}
         }return selected;
@@ -67,8 +67,13 @@ public final class DurableVoterReference {
         }
         private byte[] identity(){return join(DOMAIN,ROSTER,fill(16,id));}
         private State read()throws Exception{
-            if(Files.size(file)!=112)throw new IllegalArgumentException("state length");
-            ByteBuffer b=ByteBuffer.wrap(Files.readAllBytes(file));byte[] ident=new byte[64];b.get(ident);
+            ByteBuffer b=ByteBuffer.allocate(112);
+            try(FileChannel c=FileChannel.open(file,StandardOpenOption.READ)){
+                if(c.size()!=112)throw new IllegalArgumentException("state length");
+                while(b.hasRemaining())if(c.read(b)<=0)throw new IllegalArgumentException("truncated state");
+                if(c.read(ByteBuffer.allocate(1))!=-1)throw new IllegalArgumentException("oversized state");
+            }
+            b.flip();byte[] ident=new byte[64];b.get(ident);
             if(!Arrays.equals(ident,identity()))throw new IllegalArgumentException("identity");
             long p=b.getLong(),a=b.getLong();byte[] v=new byte[32];b.get(v);
             if(Long.compareUnsigned(a,p)>0||a==0&&!Arrays.equals(v,new byte[32]))throw new IllegalArgumentException("state");
@@ -82,6 +87,7 @@ public final class DurableVoterReference {
                 }
                 Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
                 try(FileChannel c=FileChannel.open(dir,StandardOpenOption.READ)){c.force(true);}
+                State actual=read();if(actual.promise!=s.promise||actual.accepted!=s.accepted||!Arrays.equals(actual.value,s.value))throw new IllegalArgumentException("state readback");
             }finally{Files.deleteIfExists(temp);}
         }
         Vote prepare(long b)throws Exception{
@@ -103,7 +109,35 @@ public final class DurableVoterReference {
     private static void check(boolean b){if(!b)throw new AssertionError("voter");}
     @FunctionalInterface private interface Action{void run()throws Exception;}
     private static void reject(Action a)throws Exception{try{a.run();}catch(IllegalArgumentException|GeneralSecurityException e){return;}throw new AssertionError("accepted invalid");}
+
+    // Fixed enrollment fixture verifier; issuing keys are test-only.
+    private record EffectProof(int id,byte[] sig){}
+    private static byte[] effectMessage(int resource,long epoch,long delta,int decision,int signer){
+        return join(ascii("atto-committed-effect-fixture-v1\0"),fill(16,7),HEX.parseHex("ff4859c23330a3cca4d8ad50591d85d308569547a148a030bbb3edc19355ee5d"),fill(16,resource),u64(epoch),u64(delta),new byte[]{(byte)decision,(byte)signer});
+    }
+    private static boolean effectVerify(int resource,long epoch,long delta,List<EffectProof> proof){
+        if(resource<1||resource>3||epoch!=1||delta!=(resource==1?-7:resource==2?7:0)||proof.size()<3||proof.size()>5)return false;
+        Set<Integer> seen=new HashSet<>();
+        for(EffectProof p:proof){
+            if(p.id<1||p.id>5||!seen.add(p.id))return false;
+            try{if(!verify(p.id,effectMessage(resource,epoch,delta,1,p.id),p.sig))return false;}
+            catch(GeneralSecurityException e){return false;}
+        }return true;
+    }
+    private static void effectProofTest()throws Exception{
+        List<EffectProof> all=new ArrayList<>();
+        for(int i=1;i<=5;i++)all.add(new EffectProof(i,sign(i,effectMessage(1,1,-7,1,i))));
+        check(HEX.formatHex(all.get(0).sig).equals("68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006"));
+        for(int m=0;m<32;m++){List<EffectProof> p=new ArrayList<>();for(int i=0;i<5;i++)if((m&(1<<i))!=0)p.add(all.get(i));check(effectVerify(1,1,-7,p)==(p.size()>=3));}
+        List<EffectProof> p=new ArrayList<>(all.subList(0,3));
+        check(!effectVerify(2,1,7,p)&&!effectVerify(1,2,-7,p)&&!effectVerify(1,1,-8,p));
+        p.set(1,p.get(0));check(!effectVerify(1,1,-7,p));p.set(1,all.get(1));
+        for(int bit=0;bit<512;bit++){byte[] b=all.get(1).sig.clone();b[bit/8]^=(byte)(1<<(bit%8));p.set(1,new EffectProof(2,b));check(!effectVerify(1,1,-7,p));}
+        p.set(1,all.get(1));check(effectVerify(1,1,-7,p));
+        System.out.println("JAVA_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 golden=1 guest_atto=0");
+    }
     public static void main(String[] args)throws Exception{
+        effectProofTest();
         Path root=Files.createTempDirectory("atto-voters-");
         try{
             for(int i=1;i<=5;i++){new Voter(root.resolve("v"+i),i,true);byte[] m=fill(32,8);check(verify(i,m,sign(i,m)));}
@@ -116,6 +150,16 @@ public final class DurableVoterReference {
             long hi=-1L;List<Vote> second=new ArrayList<>(),next=new ArrayList<>();
             for(int i=3;i<=5;i++)second.add(new Voter(root.resolve("v"+i),i,false).prepare(hi));
             check(Arrays.equals(choose(hi,second,b),a));
+            Vote empty=second.get(1);List<Vote> noncanonical=new ArrayList<>(second);
+            noncanonical.set(1,new Vote(empty.id,empty.ballot,0,fill(32,1),empty.sig));
+            reject(()->choose(hi,noncanonical,b));
+            Path corrupted=root.resolve("v4").resolve("state");byte[] before=Files.readAllBytes(corrupted);
+            try{
+                byte[] invalid=before.clone();invalid[80]=1;Files.write(corrupted,invalid);reject(()->new Voter(root.resolve("v4"),4,false));
+                Files.write(corrupted,new byte[113]);reject(()->new Voter(root.resolve("v4"),4,false));
+                Files.write(corrupted,new byte[111]);reject(()->new Voter(root.resolve("v4"),4,false));
+            }finally{Files.write(corrupted,before);}
+            System.out.println("JAVA_VOTER_CANONICAL_READ_PASS malformed=4 guest_atto=0");
             reject(()->new Voter(root.resolve("v3"),3,false).prepare(1));
             reject(()->new Voter(root.resolve("v4"),4,false).accept(hi,b,second));
             Vote v=second.get(0);byte[] sig=v.sig.clone();sig[0]^=1;List<Vote> bad=new ArrayList<>(second);bad.set(0,new Vote(v.id,v.ballot,v.prior,v.value,sig));

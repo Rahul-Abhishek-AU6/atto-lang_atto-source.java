@@ -179,22 +179,30 @@ public final class ChannelRuntime {
 
     /**
      * Trusted immediate buffered combination. No retained registration,
-     * rendezvous, actor migration, or suspension. All channels share the
+     * rendezvous or suspension. Trusted opt-in supports serialized carrier
+     * migration, not actor authority. All channels share the
      * existing coordinator, not a second lock domain.
      */
     static final class PolicyCombinationProbe {
         enum Kind { VALUE, MISS, EXHAUSTED }
         record Item(int index, long value) { }
         record Outcome(Kind kind, List<Item> values, long nextTick) { }
-        private final Thread owner = Thread.currentThread();
+        private final Thread owner;
         private final List<ReadChannel<Long>> channels;
         private final int quorum;
         private final ReadyPolicyState policy;
-        private boolean busy;
+        private final java.util.concurrent.atomic.AtomicBoolean busy = new java.util.concurrent.atomic.AtomicBoolean();
         private long last = -1;
 
         PolicyCombinationProbe(List<ReadChannel<Long>> input, int quorum,
                 ReadyPolicyState.Config config, int capacity) {
+            this(input, quorum, config, capacity, false);
+        }
+
+        // Trusted scheduler-only opt-in; caller still owns logical actor authority.
+        PolicyCombinationProbe(List<ReadChannel<Long>> input, int quorum,
+                ReadyPolicyState.Config config, int capacity, boolean serializedCarrierMigration) {
+            owner = serializedCarrierMigration ? null : Thread.currentThread();
             channels = List.copyOf(input);
             if (channels.size() < 2 || channels.size() > 64 || quorum < 1 || quorum > channels.size())
                 throw new IllegalArgumentException("invalid combination arity or quorum");
@@ -212,13 +220,12 @@ public final class ChannelRuntime {
         }
 
         Outcome tryRead(long now) {
-            if (Thread.currentThread() != owner || busy)
+            if ((owner != null && Thread.currentThread() != owner) || !busy.compareAndSet(false, true))
                 throw new IllegalStateException("combination requires serialized owner");
-            if (now < 0 || now < last)
-                throw new IllegalArgumentException("invalid or backward policy clock");
-            busy = true;
-            last = now;
             try (var publication = new DeferredCommit()) {
+                if (now < 0 || now < last)
+                    throw new IllegalArgumentException("invalid or backward policy clock");
+                last = now;
                 COORDINATOR.lock();
                 try {
                     var deadline = policy.nextEligible(now);
@@ -258,7 +265,7 @@ public final class ChannelRuntime {
                     COORDINATOR.unlock();
                 }
             } finally {
-                busy = false;
+                busy.set(false);
             }
         }
     }

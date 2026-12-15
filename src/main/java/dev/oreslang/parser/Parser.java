@@ -10975,6 +10975,19 @@ public final class Parser {
                 copyCountedScalarProjection(binary.left()), copyCountedScalarProjection(binary.right()));
     }
 
+    private boolean looksLikeClosedTypedDefaultExpression() {
+        int i = current;
+        if (i < tokens.size() && (tokens.get(i).type() == FIRST
+                || (tokens.get(i).type() == IDENT && List.of("first", "fair", "random").contains(tokens.get(i).lexeme())))) i++;
+        return i + 4 < tokens.size()
+                && (tokens.get(i).type() == LBRACE || tokens.get(i).type() == OVER
+                    || (tokens.get(i).type() == IDENT && tokens.get(i).lexeme().equals("over")))
+                && tokens.get(i + 1).type() == DEFAULT
+                && tokens.get(i + 2).type() == COLON
+                && tokens.get(i + 3).type() == ARROW
+                && tokens.get(i + 4).type() != LBRACE;
+    }
+
     private Ast.Expr parseDynamicSelect(Ast.WaitMode mode) {
         // Static select is Future-first for every result/cardinality spelling.
         // Reject the removed nb value modifier before typed/count lowering can
@@ -11004,6 +11017,19 @@ public final class Parser {
             if (!match(GT) || mode == Ast.WaitMode.IMMEDIATE)
                 throw error(peek(), "typed/count select requires tracked Future result lowering");
             if (match(LPAREN)) return parseRestrictedCountedSelect();
+            // The closed int expression arm is the same checked default
+            // selection as a block containing one return. Do not broaden
+            // typed event arms or treat the result as a synchronous int.
+            if (looksLikeClosedTypedDefaultExpression()) {
+                Ast.SelectExpr expression = parseSelectValue(Ast.WaitMode.NONBLOCKING, parseSelectPolicy());
+                if (expression.select().arms().size() != 1
+                        || expression.select().arms().getFirst().operation() != Ast.ChannelOperation.DEFAULT
+                        || expression.armResultTypes().getFirst().isPresent()
+                        || !isCountedScalarProjection(expression.armValues().getFirst(), ""))
+                    throw error(previous(), "incompatible-arm-result: typed default expression requires a closed int projection");
+                return new Ast.TaskExpr(Ast.ExecutionDomain.CPU,
+                        List.of(new Ast.ReturnStmt(expression.armValues().getFirst())), false, true);
+            }
             Ast.SelectStmt selected = parseStaticSelectBody(Ast.WaitMode.NONBLOCKING, false);
             if (selected.arms().size() != 1
                     || selected.arms().getFirst().operation() != Ast.ChannelOperation.DEFAULT)

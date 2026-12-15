@@ -7039,7 +7039,13 @@ public final class Parser {
             if (bang) throw error(peek(), "E_OWNERSHIP: set! does not admit a transfer arrow");
             advance(); // <
             advance(); // -
-            value = requireLiteralBindingTransfer(parseExpression());
+            // Nonliteral scalar transfer reuses the proven independent-value
+            // copy!! lane (int/bool only). Keep the declaration arrow pilot
+            // unchanged; no affine or nominal transfer is granted here.
+            Ast.Expr rhs = parseExpression();
+            value = rhs instanceof Ast.LiteralExpr literal
+                    && (literal.value() instanceof Long || literal.value() instanceof Boolean)
+                    ? rhs : new Ast.RuntimeCallExpr("copy!!", List.of(rhs));
         } else {
             consume(EQUAL, "expected '=' or explicit update operator");
             value = parseExpression();
@@ -12697,6 +12703,9 @@ public final class Parser {
     // Reuse the existing checked mutable-borrow AST; do not grant authority
     // in the parser or extend general unary/aggregate expression syntax.
     private Ast.Expr parseCallArgumentValue(boolean named) {
+        // The explicit compatibility alias mut borrow! is already checked
+        // by the unary ownership path. Do not consume it as bare mut sugar.
+        if (check(MUT) && hasBangOwnershipAlias()) return parseExpression();
         if (match(MUT)) {
             Token owner = consume(IDENT, "expected named owner after mutable call argument");
             if (!check(COMMA) && !check(RPAREN)) {

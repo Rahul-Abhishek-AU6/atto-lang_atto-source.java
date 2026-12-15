@@ -1,0 +1,27 @@
+name: Finite ontology IR v1 (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java'
+      - 'verification/ontology/**'
+      - '.github/workflows/ontology-finite-ir-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact finite ontology data fixture corpus
+        run: |
+          set -euo pipefail
+          javac -version
+          python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/ontology-vectors.tsv"
+          echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/ontology-vectors.tsv" | sha256sum -c -
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java verification/ontology/FiniteOntologyIrTest.java
+          java -cp "$RUNNER_TEMP/classes" FiniteOntologyIrTest < "$RUNNER_TEMP/ontology-vectors.tsv"

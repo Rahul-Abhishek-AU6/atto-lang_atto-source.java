@@ -103,7 +103,35 @@ public final class DurableVoterReference {
     private static void check(boolean b){if(!b)throw new AssertionError("voter");}
     @FunctionalInterface private interface Action{void run()throws Exception;}
     private static void reject(Action a)throws Exception{try{a.run();}catch(IllegalArgumentException|GeneralSecurityException e){return;}throw new AssertionError("accepted invalid");}
+
+    // Fixed enrollment fixture verifier; issuing keys are test-only.
+    private record EffectProof(int id,byte[] sig){}
+    private static byte[] effectMessage(int resource,long epoch,long delta,int decision,int signer){
+        return join(ascii("atto-committed-effect-fixture-v1\0"),fill(16,7),HEX.parseHex("ff4859c23330a3cca4d8ad50591d85d308569547a148a030bbb3edc19355ee5d"),fill(16,resource),u64(epoch),u64(delta),new byte[]{(byte)decision,(byte)signer});
+    }
+    private static boolean effectVerify(int resource,long epoch,long delta,List<EffectProof> proof){
+        if(resource<1||resource>3||epoch!=1||delta!=(resource==1?-7:resource==2?7:0)||proof.size()<3||proof.size()>5)return false;
+        Set<Integer> seen=new HashSet<>();
+        for(EffectProof p:proof){
+            if(p.id<1||p.id>5||!seen.add(p.id))return false;
+            try{if(!verify(p.id,effectMessage(resource,epoch,delta,1,p.id),p.sig))return false;}
+            catch(GeneralSecurityException e){return false;}
+        }return true;
+    }
+    private static void effectProofTest()throws Exception{
+        List<EffectProof> all=new ArrayList<>();
+        for(int i=1;i<=5;i++)all.add(new EffectProof(i,sign(i,effectMessage(1,1,-7,1,i))));
+        check(HEX.formatHex(all.get(0).sig).equals("68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006"));
+        for(int m=0;m<32;m++){List<EffectProof> p=new ArrayList<>();for(int i=0;i<5;i++)if((m&(1<<i))!=0)p.add(all.get(i));check(effectVerify(1,1,-7,p)==(p.size()>=3));}
+        List<EffectProof> p=new ArrayList<>(all.subList(0,3));
+        check(!effectVerify(2,1,7,p)&&!effectVerify(1,2,-7,p)&&!effectVerify(1,1,-8,p));
+        p.set(1,p.get(0));check(!effectVerify(1,1,-7,p));p.set(1,all.get(1));
+        for(int bit=0;bit<512;bit++){byte[] b=all.get(1).sig.clone();b[bit/8]^=(byte)(1<<(bit%8));p.set(1,new EffectProof(2,b));check(!effectVerify(1,1,-7,p));}
+        p.set(1,all.get(1));check(effectVerify(1,1,-7,p));
+        System.out.println("JAVA_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 golden=1 guest_atto=0");
+    }
     public static void main(String[] args)throws Exception{
+        effectProofTest();
         Path root=Files.createTempDirectory("atto-voters-");
         try{
             for(int i=1;i<=5;i++){new Voter(root.resolve("v"+i),i,true);byte[] m=fill(32,8);check(verify(i,m,sign(i,m)));}

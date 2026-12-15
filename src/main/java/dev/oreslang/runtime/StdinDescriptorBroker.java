@@ -164,14 +164,20 @@ public static final class StdinStreamContinuation {
         return new Next(result,null);
     }
     /** Trusted serialized owner lane; no external callbacks during commit. */
-    public static StdinLeaseHost.Read commitPair(StdinStreamContinuation winner,Op w,
-                                                  StdinStreamContinuation loser,Op l){
-        if(winner==null||loser==null||winner==loser||!winner.owns(w)||!winner.held||winner.abandoned||
-           !loser.owns(l)||!loser.held||loser.abandoned)return status(StdinLeaseHost.Status.STALE_LEASE);
-        if(winner.wakeToken()!=w)return status(StdinLeaseHost.Status.PENDING);
-        var result=winner.dispatch(w);
-        if(!loser.abandon(l))throw new IllegalStateException("serialized selection invariant");
+    public record Arm(StdinStreamContinuation gate,Op op) {}
+    public static StdinLeaseHost.Read commitMany(Arm[] arms,int winner){
+        if(arms==null||arms.length<2||arms.length>64||winner<0||winner>=arms.length)return status(StdinLeaseHost.Status.STALE_LEASE);
+        for(int i=0;i<arms.length;i++){
+            var a=arms[i];if(a==null||a.gate()==null||!a.gate().owns(a.op())||!a.gate().held||a.gate().abandoned)return status(StdinLeaseHost.Status.STALE_LEASE);
+            for(int j=0;j<i;j++)if(arms[j].gate()==a.gate())return status(StdinLeaseHost.Status.STALE_LEASE);
+        }
+        var w=arms[winner];if(w.gate().wakeToken()!=w.op())return status(StdinLeaseHost.Status.PENDING);
+        var result=w.gate().dispatch(w.op());
+        for(int i=0;i<arms.length;i++)if(i!=winner&&!arms[i].gate().abandon(arms[i].op()))throw new IllegalStateException("serialized selection invariant");
         return result;
+    }
+    public static StdinLeaseHost.Read commitPair(StdinStreamContinuation winner,Op w,StdinStreamContinuation loser,Op l){
+        return commitMany(new Arm[]{new Arm(winner,w),new Arm(loser,l)},0);
     }
     public boolean retire(Op op){
         if(!owns(op)||retired)return false;

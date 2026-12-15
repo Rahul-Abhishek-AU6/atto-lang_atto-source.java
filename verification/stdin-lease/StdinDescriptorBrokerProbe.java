@@ -309,6 +309,35 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection");
     }
 
+
+    private static void multiSelectionCommit(){
+        for(int winner=0;winner<3;winner++){
+            var a=new StdinDescriptorBroker.StdinStreamContinuation(8,8);var b=new StdinDescriptorBroker.StdinStreamContinuation(8,8);var c=new StdinDescriptorBroker.StdinStreamContinuation(8,8);
+            var gates=new StdinDescriptorBroker.StdinStreamContinuation[]{a,b,c};var bl=b.open();
+            var arms=new StdinDescriptorBroker.StdinStreamContinuation.Arm[]{
+                new StdinDescriptorBroker.StdinStreamContinuation.Arm(a,a.reserveRead().token()),
+                new StdinDescriptorBroker.StdinStreamContinuation.Arm(b,b.reserveNext(bl.token()).token()),
+                new StdinDescriptorBroker.StdinStreamContinuation.Arm(c,c.reserveRead().token())};
+            for(int i=0;i<3;i++){var q=gates[i].drive();check(gates[i].completeChunk(q.ticket(),new byte[]{(byte)(97+i),10},false)==ACCEPTED&&gates[i].drive().action()==PUBLISHED);}
+            check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,winner).status()==PENDING);
+            check(gates[winner].retire(arms[winner].op()));var last=arms[2];arms[2]=null;
+            check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,winner).status()==STALE_LEASE);
+            arms[2]=arms[0];check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,winner).status()==STALE_LEASE);
+            arms[2]=last;check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,3).status()==STALE_LEASE);
+            check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(new StdinDescriptorBroker.StdinStreamContinuation.Arm[65],0).status()==STALE_LEASE);
+            check(gates[winner].wakeToken()==arms[winner].op());
+            check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,winner).record().equals(String.valueOf((char)(97+winner))));
+            check(StdinDescriptorBroker.StdinStreamContinuation.commitMany(arms,winner).status()==STALE_LEASE);
+            for(int i=0;i<3;i++)if(i!=winner){
+                check(gates[i].dispatch(arms[i].op()).status()==STALE_LEASE&&gates[i].retire(arms[i].op()));
+                var n=i==1?b.reserveNext(bl.token()):gates[i].beginRead();
+                check(gates[i].retire(n.token())&&gates[i].dispatch(n.token()).record().equals(String.valueOf((char)(97+i))));
+            }
+            check(b.close(bl.token()));for(var g:gates){g.revoke();check(g.quiescent());}
+        }
+        System.out.println("PASS multi selection commit: mixed arms, all winners, preflight and loser replay");
+    }
+
     private static void persistentStreamGate(){
         var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
         var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
@@ -363,6 +392,7 @@ public class StdinDescriptorBrokerProbe {
         streamDemandCancellation();
         pairSelectionCommit();
         sharedDescriptorGate();
+        multiSelectionCommit();
         persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
         for(int cut=1;cut<6;cut++) {

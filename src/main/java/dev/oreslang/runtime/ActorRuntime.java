@@ -3754,6 +3754,67 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Host-only authority for one exact DATA receive, not merely the actor
+     * incarnation. It may migrate carriers only while the same receive is
+     * still admitted. No guest callback executes under the lifecycle monitor.
+     */
+    static final class CombinationTurnAuthority {
+        private final ContinuationTarget target;
+        private final long mailSequence;
+        private CombinationTurnAuthority(ContinuationTarget target, long mailSequence) {
+            this.target = target;
+            this.mailSequence = mailSequence;
+        }
+
+        private ActorCell<?> cell() {
+            var runtime = target.originatingRuntime.get();
+            var cell = runtime == null ? null : target.currentCell(runtime);
+            if (cell == null || runtime.currentActor.get() != cell)
+                throw new IllegalStateException("foreign combination receive");
+            return cell;
+        }
+
+        private void checkLocked(ActorCell<?> cell) {
+            if (cell.stopped.get() || cell.finalized || cell.sealing || cell.endRequested)
+                throw new java.util.concurrent.CancellationException("combination receive stopped");
+            if (cell.codeGeneration != target.codeGeneration
+                    || cell.activeMail == null || cell.activeMail.sequence() != mailSequence
+                    || cell.activeReceivePermit == null
+                    || !cell.carrierActive || !cell.scheduled.get()
+                    || cell.carrierOwnerThread != Thread.currentThread() || cell.activeTurns != 1)
+                throw new IllegalStateException("stale combination receive");
+        }
+
+        void check() {
+            var cell = cell();
+            synchronized (cell.lifecycleLock) { checkLocked(cell); }
+        }
+
+        // Exactly one host channel/policy commit; publication remains the
+        // caller's responsibility after this monitor has been released.
+        ChannelRuntime.PolicyCombinationProbe.Outcome commit(
+                java.util.function.Supplier<ChannelRuntime.PolicyCombinationProbe.Outcome> operation) {
+            var cell = cell();
+            synchronized (cell.lifecycleLock) {
+                checkLocked(cell);
+                return operation.get();
+            }
+        }
+    }
+
+    CombinationTurnAuthority captureCombinationTurnAuthority() {
+        var target = captureCurrentContinuationTarget();
+        var cell = target.currentCell(this);
+        if (cell == null) throw new IllegalStateException("missing combination actor");
+        synchronized (cell.lifecycleLock) {
+            if (cell.activeMail == null) throw new IllegalStateException("combination requires DATA receive");
+            var authority = new CombinationTurnAuthority(target, cell.activeMail.sequence());
+            authority.checkLocked(cell);
+            return authority;
+        }
+    }
+
     // Register the active round as an actor-owned Future and queue a
     // continuation only after its physical notification-drain receipt.
     // The callback itself carries the receipt. Receipt listeners may run

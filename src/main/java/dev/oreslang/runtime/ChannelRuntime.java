@@ -227,13 +227,25 @@ public final class ChannelRuntime {
         }
 
         Outcome tryRead(long now) {
+            return tryRead(now, null);
+        }
+
+        Outcome tryRead(long now, ActorRuntime.CombinationTurnAuthority authority) {
             if ((owner != null && Thread.currentThread() != owner) || !busy.compareAndSet(false, true))
                 throw new IllegalStateException("combination requires serialized owner");
             try (var publication = new DeferredCommit()) {
-                if (now < 0 || now < last)
-                    throw new IllegalArgumentException("invalid or backward policy clock");
-                last = now;
-                COORDINATOR.lock();
+                return authority == null ? commit(now, publication)
+                    : authority.commit(() -> commit(now, publication));
+            } finally {
+                busy.set(false);
+            }
+        }
+
+        private Outcome commit(long now, DeferredCommit publication) {
+            if (now < 0 || now < last)
+                throw new IllegalArgumentException("invalid or backward policy clock");
+            last = now;
+            COORDINATOR.lock();
                 try {
                     var deadline = policy.nextEligible(now);
                     switch (deadline.kind()) {
@@ -268,11 +280,8 @@ public final class ChannelRuntime {
                     // Existing pump performs admission; publication is outside lock.
                     pumpLocked(publication.completions);
                     return outcome;
-                } finally {
-                    COORDINATOR.unlock();
-                }
             } finally {
-                busy.set(false);
+                COORDINATOR.unlock();
             }
         }
     }

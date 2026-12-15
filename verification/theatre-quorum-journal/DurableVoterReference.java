@@ -47,7 +47,7 @@ public final class DurableVoterReference {
         if(b==0||proof.size()<3||proof.size()>5||fallback.length!=32)throw new IllegalArgumentException("quorum");
         Set<Integer> seen=new HashSet<>();Map<Long,byte[]> prior=new HashMap<>();long highest=0;byte[] selected=fallback;
         for(Vote v:proof){
-            if(v.ballot!=b||v.value.length!=32||!seen.add(v.id)||Long.compareUnsigned(v.prior,b)>0||!verify(v.id,message(1,v),v.sig))throw new IllegalArgumentException("proof");
+            if(v.ballot!=b||v.value.length!=32||v.prior==0&&!Arrays.equals(v.value,new byte[32])||!seen.add(v.id)||Long.compareUnsigned(v.prior,b)>0||!verify(v.id,message(1,v),v.sig))throw new IllegalArgumentException("proof");
             if(v.prior!=0){byte[] old=prior.putIfAbsent(v.prior,v.value);if(old!=null&&!Arrays.equals(old,v.value))throw new IllegalArgumentException("conflict");
                 if(Long.compareUnsigned(v.prior,highest)>0){highest=v.prior;selected=v.value;}}
         }return selected;
@@ -67,8 +67,13 @@ public final class DurableVoterReference {
         }
         private byte[] identity(){return join(DOMAIN,ROSTER,fill(16,id));}
         private State read()throws Exception{
-            if(Files.size(file)!=112)throw new IllegalArgumentException("state length");
-            ByteBuffer b=ByteBuffer.wrap(Files.readAllBytes(file));byte[] ident=new byte[64];b.get(ident);
+            ByteBuffer b=ByteBuffer.allocate(112);
+            try(FileChannel c=FileChannel.open(file,StandardOpenOption.READ)){
+                if(c.size()!=112)throw new IllegalArgumentException("state length");
+                while(b.hasRemaining())if(c.read(b)<=0)throw new IllegalArgumentException("truncated state");
+                if(c.read(ByteBuffer.allocate(1))!=-1)throw new IllegalArgumentException("oversized state");
+            }
+            b.flip();byte[] ident=new byte[64];b.get(ident);
             if(!Arrays.equals(ident,identity()))throw new IllegalArgumentException("identity");
             long p=b.getLong(),a=b.getLong();byte[] v=new byte[32];b.get(v);
             if(Long.compareUnsigned(a,p)>0||a==0&&!Arrays.equals(v,new byte[32]))throw new IllegalArgumentException("state");
@@ -82,6 +87,7 @@ public final class DurableVoterReference {
                 }
                 Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
                 try(FileChannel c=FileChannel.open(dir,StandardOpenOption.READ)){c.force(true);}
+                State actual=read();if(actual.promise!=s.promise||actual.accepted!=s.accepted||!Arrays.equals(actual.value,s.value))throw new IllegalArgumentException("state readback");
             }finally{Files.deleteIfExists(temp);}
         }
         Vote prepare(long b)throws Exception{
@@ -144,6 +150,16 @@ public final class DurableVoterReference {
             long hi=-1L;List<Vote> second=new ArrayList<>(),next=new ArrayList<>();
             for(int i=3;i<=5;i++)second.add(new Voter(root.resolve("v"+i),i,false).prepare(hi));
             check(Arrays.equals(choose(hi,second,b),a));
+            Vote empty=second.get(1);List<Vote> noncanonical=new ArrayList<>(second);
+            noncanonical.set(1,new Vote(empty.id,empty.ballot,0,fill(32,1),empty.sig));
+            reject(()->choose(hi,noncanonical,b));
+            Path corrupted=root.resolve("v4").resolve("state");byte[] before=Files.readAllBytes(corrupted);
+            try{
+                byte[] invalid=before.clone();invalid[80]=1;Files.write(corrupted,invalid);reject(()->new Voter(root.resolve("v4"),4,false));
+                Files.write(corrupted,new byte[113]);reject(()->new Voter(root.resolve("v4"),4,false));
+                Files.write(corrupted,new byte[111]);reject(()->new Voter(root.resolve("v4"),4,false));
+            }finally{Files.write(corrupted,before);}
+            System.out.println("JAVA_VOTER_CANONICAL_READ_PASS malformed=4 guest_atto=0");
             reject(()->new Voter(root.resolve("v3"),3,false).prepare(1));
             reject(()->new Voter(root.resolve("v4"),4,false).accept(hi,b,second));
             Vote v=second.get(0);byte[] sig=v.sig.clone();sig[0]^=1;List<Vote> bad=new ArrayList<>(second);bad.set(0,new Vote(v.id,v.ballot,v.prior,v.value,sig));

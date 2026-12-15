@@ -185,6 +185,7 @@ public final class TypeChecker {
     // Bind to the original call identity and lexical environment.
     private final IdentityHashMap<Ast.CallExpr, Env> checkedLinkedIntCallScopes =
             new IdentityHashMap<>();
+    private final IdentityHashMap<Ast.CallExpr, Env> checkedTuplePipeIntScopes = new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -3891,7 +3892,17 @@ public final class TypeChecker {
             if (destructure.kind() == Ast.DestructureKind.SEQUENCE) {
                 List<Type> elementTypes = sequenceDestructureTypes(source, destructure.bindings());
                 for (int i = 0; i < destructure.bindings().size(); i++) {
-                    defineDestructureBinding(env, destructure.bindings().get(i), elementTypes.get(i));
+                    Ast.DestructureBinding binding = destructure.bindings().get(i);
+                    defineDestructureBinding(env, binding, elementTypes.get(i));
+                    if (strictAttoEquality && dev.oreslang.parser.Parser.isTuplePipePatternRoot(destructure.initializer())
+                            && !binding.isDiscard()) {
+                        Ast.TypeRef root = strictSourceRef(destructure.initializer(), env);
+                        if (root == null || !root.isTupleType() || root.arguments().size() != elementTypes.size()
+                                || !"int".equals(strictNumericName(root.arguments().get(i)))) {
+                            throw new IllegalArgumentException("E_TUPLE_PATTERN: missing exact leaf width");
+                        }
+                        env.defineStrictSourceType(binding.name(), root.arguments().get(i));
+                    }
                 }
             } else {
                 Set<String> selectedMembers = new LinkedHashSet<>();
@@ -5366,7 +5377,8 @@ public final class TypeChecker {
                 // checking its body. A generic Unknown parameter would hide
                 // invalid operations and corrupt downstream pipeline typing.
                 Type upstream = typeOf(call.arguments().getFirst(), env, generics, self);
-                return inferValuePipelineLambda(inlineLambda, upstream, env, generics, self);
+                checkedTuplePipeIntScopes.remove(call);
+                return inferValuePipelineLambda(call, inlineLambda, upstream, env, generics, self);
             }
             if (call.callee() instanceof Ast.MemberExpr sumMethod
                     && Set.of("map", "map_err", "and_then", "or_else", "filter",
@@ -9784,7 +9796,7 @@ public final class TypeChecker {
      * slot types are checked before the lambda can be invoked.
      */
     private Type inferValuePipelineLambda(
-            Ast.LambdaExpr lambda, Type upstream,
+            Ast.CallExpr call, Ast.LambdaExpr lambda, Type upstream,
             Env parent, Set<String> generics, Type self) {
         final int arity = lambda.parameters().size();
         if (arity < 1) {
@@ -9855,11 +9867,27 @@ public final class TypeChecker {
                 result = declaredResult;
             } else if (dev.oreslang.parser.Parser.hasTuplePipePatternReturn(lambda.blockBody())) {
                 if (arity != 1) throw new IllegalArgumentException("E_TUPLE_PATTERN: one root required");
+                if (strictAttoEquality) {
+                    // This initial slice accepts only immediate tuple literals with
+                    // independently proven source widths. Erased INT is insufficient.
+                    if (!(call.arguments().getFirst() instanceof Ast.TupleExpr literal)
+                            || literal.elements().stream().anyMatch(e -> !"int".equals(strictNumericSource(e, parent)))) {
+                        throw new IllegalArgumentException("E_TUPLE_PATTERN: exact int source provenance required");
+                    }
+                    bodyEnv.defineStrictSourceType(lambda.parameters().getFirst().name(),
+                            Ast.TypeRef.tupleType(literal.elements().stream()
+                                    .map(e -> Ast.TypeRef.simple("int")).toList()));
+                }
                 Env patternEnv = new Env(bodyEnv);
                 checkStatementsInExistingScope(lambda.blockBody().subList(0,1), patternEnv, generics, Primitive.VOID, self);
                 Ast.ReturnStmt returned = (Ast.ReturnStmt) lambda.blockBody().getLast();
                 result = typeOf(returned.value(), patternEnv, generics, self);
+                if (strictAttoEquality && (result != Primitive.INT
+                        || !"int".equals(strictNumericSource(returned.value(), patternEnv)))) {
+                    throw new IllegalArgumentException("E_TUPLE_PATTERN: exact int result provenance required");
+                }
                 checkCallableBlock(lambda.blockBody(), bodyEnv, generics, result, self);
+                if (strictAttoEquality) checkedTuplePipeIntScopes.put(call, parent);
             } else if (lambda.blockBody().size() == 1
                     && lambda.blockBody().getFirst() instanceof Ast.ReturnStmt returned
                     && returned.value() != null) {
@@ -13779,6 +13807,8 @@ public final class TypeChecker {
             return left != null && left.equals(right) ? left : null;
         }
         if (expr instanceof Ast.CallExpr linked && checkedLinkedIntCallScopes.get(linked) == env)
+            return "int";
+        if (expr instanceof Ast.CallExpr pipe && checkedTuplePipeIntScopes.get(pipe) == env)
             return "int";
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);

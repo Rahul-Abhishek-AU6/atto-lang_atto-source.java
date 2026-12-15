@@ -129,9 +129,9 @@ public static final class StdinStreamContinuation {
     private final StdinDescriptorBroker broker;
     private StdinLeaseHost.Lease stream;
     private Op wait;
-    private boolean retired, abandoned;
+    private boolean retired, abandoned, held, oneShot;
     public StdinStreamContinuation(int recordLimit,int chunkLimit){broker=new StdinDescriptorBroker(recordLimit,chunkLimit);}
-    private void clear(){wait=null;retired=abandoned=false;}
+    private void clear(){wait=null;retired=abandoned=held=oneShot=false;}
     private boolean owns(Op op){return wait!=null&&wait==op;}
     private static StdinLeaseHost.Read status(StdinLeaseHost.Status s){return new StdinLeaseHost.Read(s,null);}
     public StdinLeaseHost.Claim open(){
@@ -140,16 +140,44 @@ public static final class StdinStreamContinuation {
         if(c.status()==StdinLeaseHost.Status.OK)stream=c.token();
         return c;
     }
+    // Same broker and lease authority for one-shot reads and persistent streams.
+    public Next beginRead(){return admitRead(false);}
+    public Next reserveRead(){return admitRead(true);}
+    private Next admitRead(boolean selected){
+        if(wait!=null)return new Next(status(StdinLeaseHost.Status.READ_BUSY),null);
+        if(stream!=null)return new Next(status(StdinLeaseHost.Status.CONSUMER_BUSY),null);
+        var op=new Op();var c=broker.claim(StdinLeaseHost.Kind.READ);
+        if(c.status()!=StdinLeaseHost.Status.OK)return new Next(status(c.status()),null);
+        var r=broker.reserve(c.token());
+        if(r.status()!=StdinLeaseHost.Status.PENDING){broker.cancel(c.token());return new Next(r,null);}
+        stream=c.token();wait=op;held=selected;oneShot=true;return new Next(r,op);
+    }
     public Next next(StdinLeaseHost.Lease lease){return admit(lease,false);}
     public Next reserveNext(StdinLeaseHost.Lease lease){return admit(lease,true);}
     private Next admit(StdinLeaseHost.Lease lease,boolean held){
-        if(stream==null||stream!=lease)return new Next(status(StdinLeaseHost.Status.STALE_LEASE),null);
+        if(oneShot||stream==null||stream!=lease)return new Next(status(StdinLeaseHost.Status.STALE_LEASE),null);
         if(wait!=null)return new Next(status(StdinLeaseHost.Status.READ_BUSY),null);
         var op=new Op();
         var result=held?broker.reserve(lease):broker.request(lease);
-        if(result.status()==StdinLeaseHost.Status.PENDING){wait=op;return new Next(result,op);}
+        if(result.status()==StdinLeaseHost.Status.PENDING){wait=op;this.held=held;return new Next(result,op);}
         if(result.status()!=StdinLeaseHost.Status.RECORD)stream=null;
         return new Next(result,null);
+    }
+    /** Trusted serialized owner lane; no external callbacks during commit. */
+    public record Arm(StdinStreamContinuation gate,Op op) {}
+    public static StdinLeaseHost.Read commitMany(Arm[] arms,int winner){
+        if(arms==null||arms.length<2||arms.length>64||winner<0||winner>=arms.length)return status(StdinLeaseHost.Status.STALE_LEASE);
+        for(int i=0;i<arms.length;i++){
+            var a=arms[i];if(a==null||a.gate()==null||!a.gate().owns(a.op())||!a.gate().held||a.gate().abandoned)return status(StdinLeaseHost.Status.STALE_LEASE);
+            for(int j=0;j<i;j++)if(arms[j].gate()==a.gate())return status(StdinLeaseHost.Status.STALE_LEASE);
+        }
+        var w=arms[winner];if(w.gate().wakeToken()!=w.op())return status(StdinLeaseHost.Status.PENDING);
+        var result=w.gate().dispatch(w.op());
+        for(int i=0;i<arms.length;i++)if(i!=winner&&!arms[i].gate().abandon(arms[i].op()))throw new IllegalStateException("serialized selection invariant");
+        return result;
+    }
+    public static StdinLeaseHost.Read commitPair(StdinStreamContinuation winner,Op w,StdinStreamContinuation loser,Op l){
+        return commitMany(new Arm[]{new Arm(winner,w),new Arm(loser,l)},0);
     }
     public boolean retire(Op op){
         if(!owns(op)||retired)return false;
@@ -160,15 +188,17 @@ public static final class StdinStreamContinuation {
         if(!owns(op)||abandoned)return status(StdinLeaseHost.Status.STALE_LEASE);
         if(!retired)return status(StdinLeaseHost.Status.PENDING);
         var r=broker.poll(stream);
-        if(r.status()!=StdinLeaseHost.Status.PENDING){if(r.status()!=StdinLeaseHost.Status.RECORD)stream=null;clear();}
+        if(r.status()!=StdinLeaseHost.Status.PENDING){if(oneShot||r.status()!=StdinLeaseHost.Status.RECORD)stream=null;clear();}
         return r;
     }
     public boolean abandon(Op op){
-        if(!owns(op)||abandoned||!broker.cancelPending(stream))return false;
+        if(!owns(op)||abandoned)return false;
+        if(oneShot){if(!broker.cancel(stream))return false;stream=null;}
+        else if(!broker.cancelPending(stream))return false;
         abandoned=true;if(retired)clear();return true;
     }
     public boolean close(StdinLeaseHost.Lease lease){
-        if(stream==null||stream!=lease||!broker.cancel(lease))return false;
+        if(oneShot||stream==null||stream!=lease||!broker.cancel(lease))return false;
         stream=null;if(wait!=null){abandoned=true;if(retired)clear();}return true;
     }
     public Drive drive(){return broker.drive();}

@@ -14,6 +14,7 @@ final class PolicyCombinationWait implements AutoCloseable {
     record Step(ChannelRuntime.PolicyCombinationProbe.Outcome outcome, OresFuture<Void> readiness) {}
     private final ChannelRuntime.PolicyCombinationProbe probe;
     private final OresTimers timers;
+    private final ActorRuntime.CombinationTurnAuthority authority;
     private final long origin = System.nanoTime();
     private final AtomicBoolean busy = new AtomicBoolean();
     private OresFuture<Void> pending;
@@ -21,6 +22,13 @@ final class PolicyCombinationWait implements AutoCloseable {
 
     PolicyCombinationWait(List<ChannelRuntime.ReadChannel<Long>> channels, int quorum,
             ReadyPolicyState.Config config, int capacity, OresTimers timers) {
+        this(channels, quorum, config, capacity, timers, null);
+    }
+
+    PolicyCombinationWait(List<ChannelRuntime.ReadChannel<Long>> channels, int quorum,
+            ReadyPolicyState.Config config, int capacity, OresTimers timers,
+            ActorRuntime.CombinationTurnAuthority authority) {
+        this.authority = authority;
         this.timers = Objects.requireNonNull(timers);
         this.probe = new ChannelRuntime.PolicyCombinationProbe(channels, quorum, config, capacity, true);
     }
@@ -47,7 +55,7 @@ final class PolicyCombinationWait implements AutoCloseable {
                 if (old.isDone()) old.join(); // failure/cancellation is never a successful wake
                 else old.cancel(false);
             }
-            var result = probe.tryRead(now());
+            var result = probe.tryRead(now(), authority);
             if (result.kind() != ChannelRuntime.PolicyCombinationProbe.Kind.MISS)
                 return new Step(result,null);
             // A policy-blocked scan cannot consume until its deadline. Wait

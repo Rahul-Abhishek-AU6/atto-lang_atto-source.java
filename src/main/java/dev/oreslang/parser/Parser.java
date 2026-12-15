@@ -7039,7 +7039,13 @@ public final class Parser {
             if (bang) throw error(peek(), "E_OWNERSHIP: set! does not admit a transfer arrow");
             advance(); // <
             advance(); // -
-            value = requireLiteralBindingTransfer(parseExpression());
+            // Nonliteral scalar transfer reuses the proven independent-value
+            // copy!! lane (int/bool only). Keep the declaration arrow pilot
+            // unchanged; no affine or nominal transfer is granted here.
+            Ast.Expr rhs = parseExpression();
+            value = rhs instanceof Ast.LiteralExpr literal
+                    && (literal.value() instanceof Long || literal.value() instanceof Boolean)
+                    ? rhs : new Ast.RuntimeCallExpr("copy!!", List.of(rhs));
         } else {
             consume(EQUAL, "expected '=' or explicit update operator");
             value = parseExpression();

@@ -18,4 +18,34 @@ final class AttoTimeIndexRank4GuestTest {
     assertEquals(100,result.exitStatus(),()->err.toString(StandardCharsets.UTF_8));
     assertEquals("",out.toString(StandardCharsets.UTF_8));
   }
+
+  @Test void checkedScalarArrowAndNegativeControls() throws Exception {
+    String positive = """
+        pub fnc main() -> int {
+          let mut int x = 40;
+          const int y = 1;
+          let mut bool flag = false;
+          set x <- x + y;
+          set x <- x + 1;
+          set flag <- x eq 42;
+          if flag then return x; fi
+          return 7;
+        }
+        """;
+    Path entry=temp.resolve("arrow.atto");
+    Files.writeString(entry,positive);
+    var out=new ByteArrayOutputStream();
+    var err=new ByteArrayOutputStream();
+    var result=LinkedProgramRunner.runWithExitStatus(entry, IsolatePolicy.developer(), ExecutionProfile.serverJit(),out,err);
+    assertEquals(42,result.exitStatus(),()->err.toString(StandardCharsets.UTF_8));
+    for (String body : new String[]{
+        "const int x = 1; set x <- x + 1; return x;",
+        "let mut int x = 1; set x <- true; return x;",
+        "let mut string x = \"a\"; set x <- \"b\"; return 42;",
+        "let mut int x = 1; set x <- missing; return x;"
+    }) {
+      assertThrows(IllegalArgumentException.class,
+          () -> dev.oreslang.OresCompiler.parseAndTypeCheck("pub fnc main() -> int {"+body+"}"),body);
+    }
+  }
 }

@@ -45,7 +45,7 @@ final class AttoTimeIndexRank4GuestTest {
         "let mut int x = 1; set x <- missing; return x;"
     }) {
       assertThrows(IllegalArgumentException.class,
-          () -> dev.oreslang.OresCompiler.parseAndTypeCheck("pub fnc main() -> int {"+body+"}"),body);
+          () -> dev.oreslang.compiler.OresCompiler.parseAndTypeCheck("pub fnc main() -> int {"+body+"}"),body);
     }
   }
 }

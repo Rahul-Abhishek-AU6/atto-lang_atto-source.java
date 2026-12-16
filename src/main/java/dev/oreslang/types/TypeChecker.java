@@ -50,7 +50,7 @@ public final class TypeChecker {
             "Tuple", "FixedArray", "FixedList",
             "ActorId", "ActorKind", "ActorMail", "ActorOutput",
             "ActorOutputStream", "Option", "Result", "Box", "Arc", "Weak",
-            "Rc", "RefCell", "Mutex", "RwLock", "SharedMutex", "Atomic",
+            "Rc", "RefCell", "Mutex", "RwLock", "SharedMutex", "Atomic", "ShardedCounter",
             "Channel", "Future", "Fnc", "Function",
             "HttpClientResponse", "HttpClientBody");
 
@@ -1098,7 +1098,7 @@ public final class TypeChecker {
                 "stdio", "std", "process", "actor", "fs", "File", "network", "net", "http", "env",
                 "print", "Some", "None", "Ok", "Err", "task_context", "task_cancel_requested", "And", "Or", "Xor", "BooleanOps",
                 "Box", "Arc", "Weak", "Rc", "RefCell", "Mutex", "RwLock", "ByteBuffer",
-                "SharedMutex", "Atomic", "Channel", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
+                "SharedMutex", "Atomic", "ShardedCounter", "Channel", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
                 "Object", "List", "Option", "Result", "Future",
                 "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "TcpConnection",
                 "HttpClientResponse", "HttpClientBody",
@@ -1246,7 +1246,8 @@ public final class TypeChecker {
                     + name + "' cannot be declared as " + declarationKind);
         }
         if ("Symbol".equals(name) || "Newable".equals(name)
-                || "Atomic".equals(name) || "AtomicCompareExchange".equals(name)) {
+                || "Atomic".equals(name) || "AtomicCompareExchange".equals(name)
+                || "ShardedCounter".equals(name)) {
             throw new IllegalArgumentException(name
                     + " is a reserved compiler-owned nominal type; cannot declare "
                     + declarationKind + " " + name);
@@ -7447,6 +7448,16 @@ public final class TypeChecker {
             if (mutexMember != null) return mutexMember;
             Type atomicMember = builtinAtomicMember(receiver, member.member());
             if (atomicMember != null) return atomicMember;
+            if (receiver instanceof Named counter && counter.name().equals("ShardedCounter")) {
+                Type element = counter.arguments().getFirst();
+                return switch (member.member()) {
+                    case "add" -> new Function(List.of(element), Primitive.VOID);
+                    case "value" -> new Function(List.of(), element);
+                    case "set_parallelism" -> new Function(List.of(Primitive.INT), Primitive.VOID);
+                    default -> throw new IllegalArgumentException(
+                            "unknown ShardedCounter member '" + member.member() + "'");
+                };
+            }
 
             Type selectedReceiver = deref(receiver);
 
@@ -7715,6 +7726,16 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "NAMED_CONSTRUCTOR_BINDING_UNSUPPORTED: named constructor arguments require "
                                 + "the checked call-plan ABI and constructor runtime lowering");
+            }
+            if (created.type().name().equals("ShardedCounter")) {
+                if (created.arguments().size() > 1) {
+                    throw new IllegalArgumentException("ShardedCounter expects at most one parallelism argument");
+                }
+                if (!created.arguments().isEmpty()) {
+                    requireAssignable(typeOf(created.arguments().getFirst(), env, generics, self),
+                            Primitive.INT, "ShardedCounter parallelism");
+                }
+                return resolve(created.type(), generics, self);
             }
             if (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null) {
                 if (created.type().inferArguments() || !created.type().arguments().isEmpty()
@@ -10756,6 +10777,7 @@ public final class TypeChecker {
                 || named.name().equals("RefCell") || named.name().equals("RwLock")
                 || named.name().equals("Mutex") || named.name().equals("MutexGuard") || named.name().equals("Future")
                 || named.name().equals("Atomic") || named.name().equals("AtomicCompareExchange")
+                || named.name().equals("ShardedCounter")
                 || named.name().equals("ActorStream") || named.name().equals("StreamOperator")
                 || named.name().equals("ActorGroup") || named.name().equals("Topic")
                 || named.name().equals("Subscription")
@@ -10946,7 +10968,7 @@ public final class TypeChecker {
         // some of them are independently Send.
         if (Set.of(
                 "Box", "Arc", "Weak", "Rc", "RefCell", "RwLock",
-                "Mutex", "MutexGuard", "SharedMutex",
+                "Mutex", "MutexGuard", "SharedMutex", "ShardedCounter",
                 "Future", "Iterator", "AsyncIterator", "ActorStream", "StreamOperator",
                 "Channel", "SelectCase", "SelectSet", "SelectPlan",
                 "DynamicSelectPlan", "SelectResult")
@@ -16523,6 +16545,18 @@ public final class TypeChecker {
             }
             case "AtomicCompareExchange" -> throw new IllegalArgumentException(
                     "AtomicCompareExchange is compiler-generated and cannot be constructed directly");
+            case "ShardedCounter" -> {
+                if (ref.inferArguments() || ref.arguments().size() != 1) {
+                    throw new IllegalArgumentException("ShardedCounter requires an explicit int or float element");
+                }
+                Ast.TypeRef element = ref.arguments().getFirst();
+                if (!element.arguments().isEmpty() || element.inferArguments()
+                        || !(element.name().equals("int") || element.name().equals("float"))) {
+                    throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                }
+                yield new Named("ShardedCounter", List.of(
+                        element.name().equals("int") ? Primitive.INT : Primitive.FLOAT));
+            }
             case "MutexGuard" -> throw new IllegalArgumentException(
                     "MutexGuard<T> is compiler-managed and cannot be named in source declarations; acquire it from lock()/try_lock()/lock_async()");
             case "Mutex" -> {

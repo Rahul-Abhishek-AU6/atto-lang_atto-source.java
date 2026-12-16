@@ -26,6 +26,7 @@ import dev.oreslang.runtime.OutboundHttpRequest;
 import dev.oreslang.runtime.OresMutex;
 import dev.oreslang.runtime.NominalEnumValue;
 import dev.oreslang.runtime.AtomicI64Cell;
+import dev.oreslang.runtime.ShardedCounter;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
@@ -7832,6 +7833,25 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.NewExpr created,
                 List<Object> args,
                 Env env) {
+            if (created.type().name().equals("ShardedCounter")) {
+                context.requireCapability(IsolatePolicy.Capability.SHARED_MEMORY, "new ShardedCounter");
+                Ast.TypeRef type = created.type();
+                if (type.inferArguments() || type.arguments().size() != 1 || args.size() > 1) {
+                    throw new IllegalArgumentException("ShardedCounter requires an int or float element and optional parallelism");
+                }
+                Ast.TypeRef element = type.arguments().getFirst();
+                if (element.inferArguments() || !element.arguments().isEmpty()) {
+                    throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                }
+                boolean floatingPoint = switch (element.name()) {
+                    case "int" -> false;
+                    case "float" -> true;
+                    default -> throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                };
+                long parallelism = args.isEmpty() ? ShardedCounter.defaultParallelism()
+                        : shardedCounterInteger(args.getFirst(), "parallelism");
+                return new GuestShardedCounter(context, new ShardedCounter(floatingPoint, parallelism));
+            }
             if (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null) {
                 if (created.type().inferArguments() || !created.type().arguments().isEmpty() || args.size() > 1)
                     throw new IllegalArgumentException("HttpResponse requires zero or one string body");
@@ -10712,7 +10732,8 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.NewExpr created) {
                 rejectUnloweredNamedArguments(created.arguments(), "constructor call");
-                if (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null) {
+                if (created.type().name().equals("ShardedCounter")
+                        || (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null)) {
                     List<Object> args = created.arguments().stream().map(arg -> eval(arg, env)).toList();
                     return instantiateEvaluated(created, args, env);
                 }
@@ -12743,6 +12764,7 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof OptionValue option) return optionMember(option, name);
             if (receiver instanceof ResultValue result) return resultMember(result, name);
             if (receiver instanceof AtomicI64Cell cell) return atomicMember(cell, name);
+            if (receiver instanceof GuestShardedCounter counter) return shardedCounterMember(counter, name);
             if (receiver instanceof AtomicI64Cell.CompareExchange result) {
                 return switch (name) {
                     case "exchanged" -> result.exchanged();
@@ -13369,6 +13391,46 @@ public final class OresEvalRootNode extends RootNode {
                             atomicArgument(args, 1, "Atomic.compare_exchange"));
                 };
                 default -> throw new IllegalArgumentException("unknown Atomic member " + name);
+            };
+        }
+
+        private static long shardedCounterInteger(Object value, String argument) {
+            if (value instanceof Long number) return number;
+            throw new IllegalArgumentException("ShardedCounter " + argument + " must be int");
+        }
+
+        private Object shardedCounterMember(GuestShardedCounter guest, String name) {
+            ShardedCounter counter = guest.counter();
+            String operation = "ShardedCounter." + name;
+            return switch (name) {
+                case "add" -> (Invokable) args -> {
+                    requireOne(args, operation);
+                    guest.requireAccess(context, operation);
+                    Object delta = args.getFirst();
+                    if (counter.floatingPoint()) {
+                        if (delta instanceof Double || delta instanceof Long) {
+                            counter.addDouble(((Number) delta).doubleValue());
+                        } else {
+                            throw new IllegalArgumentException("ShardedCounter delta must be float");
+                        }
+                    } else {
+                        counter.addLong(shardedCounterInteger(delta, "delta"));
+                    }
+                    return null;
+                };
+                case "value" -> (Invokable) args -> {
+                    requireZero(args, operation);
+                    guest.requireAccess(context, operation);
+                    if (counter.floatingPoint()) return counter.doubleValue();
+                    return counter.longValue();
+                };
+                case "set_parallelism" -> (Invokable) args -> {
+                    requireOne(args, operation);
+                    guest.requireAccess(context, operation);
+                    counter.setParallelism(shardedCounterInteger(args.getFirst(), "parallelism"));
+                    return null;
+                };
+                default -> throw new IllegalArgumentException("unknown ShardedCounter member '" + name + "'");
             };
         }
 
@@ -16271,6 +16333,13 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("Atomic.new currently requires signed int");
             }
             return new AtomicI64Cell(value);
+        }
+    }
+
+    private record GuestShardedCounter(OresContext owner, ShardedCounter counter) {
+        private void requireAccess(OresContext current, String operation) {
+            if (owner != current) throw new SecurityException("ShardedCounter belongs to another context");
+            current.requireCapability(IsolatePolicy.Capability.SHARED_MEMORY, operation);
         }
     }
 

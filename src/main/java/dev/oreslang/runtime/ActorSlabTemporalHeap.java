@@ -52,11 +52,55 @@ public final class ActorSlabTemporalHeap implements AutoCloseable {
         int i=index(a.handle());check(slots[i]==null,"occupied");
         s.handle=a.handle();s.extent=bytes;slots[i]=s;return s.handle;
     }
+    // Trusted host byte snapshot. Source monitor serializes competing promotions
+    // across heaps. No source storage is exposed; callers must not race the
+    // initial input snapshot. This is not typed-object move/drop or stack placement.
+    public static final class PromotionSource {
+        private byte[] bytes;
+        public PromotionSource(byte[] input){
+            check(input!=null && input.length>0,"source/size");
+            bytes=input.clone();
+        }
+        public synchronized byte[] snapshot(){
+            check(bytes!=null,"consumed source");return bytes.clone();
+        }
+    }
+    public synchronized ActorSlabHeap.ScopedHandle promoteBytes(PromotionSource source){
+        check(open && source!=null,"closed/source");
+        synchronized(source){
+            byte[] input=source.bytes;check(input!=null,"consumed source");
+            Slot s=new Slot();
+            var a=slab.allocateScopedHandle(input.length,8);ok(a.status());
+            int i=index(a.handle());check(slots[i]==null,"occupied");
+            var r=slab.resolveScopedHandle(a.handle());
+            var status=r.status();
+            if(status==ActorSlabHeap.Status.OK)status=slab.write(r.word(),input,input.length);
+            if(status!=ActorSlabHeap.Status.OK){
+                var rollback=slab.freeScopedHandle(a.handle());
+                if(rollback!=ActorSlabHeap.Status.OK){close();ok(rollback);}
+                ok(status);
+            }
+            s.handle=a.handle();s.extent=input.length;slots[i]=s;
+            source.bytes=null;return s.handle;
+        }
+    }
     public synchronized Lease acquire(ActorSlabHeap.ScopedHandle h,Mode mode){
         check(open && mode!=null && loans<loanCap,"closed/mode/cap");
         Slot s=live(h);check(!s.writer && (mode==Mode.READ || s.readers==0),"conflict");
         Lease l=new Lease(s,mode);if(mode==Mode.WRITE)s.writer=true;else s.readers++;
         loans++;return l;
+    }
+    // Trusted synchronous host scope; no raw lease escape. Escaped views
+    // are revoked by closing the private lease even on an exceptional exit.
+    public final class LoanView {
+        private final Lease lease;
+        private LoanView(Lease lease){this.lease=lease;}
+        public void read(byte[] out){lease.read(out);}
+        public void write(byte[] in){lease.write(in);}
+    }
+    public <R> R withLoan(ActorSlabHeap.ScopedHandle h,Mode mode,java.util.function.Function<LoanView,R> body){
+        java.util.Objects.requireNonNull(body);
+        try(Lease l=acquire(h,mode)){return body.apply(new LoanView(l));}
     }
     public synchronized void destroy(ActorSlabHeap.ScopedHandle h){check(open,"closed");Slot s=live(h);s.draining=true;settle(s);}
     private void settle(Slot s){

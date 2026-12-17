@@ -7411,7 +7411,7 @@ public final class OwnershipChecker {
         if (hasLocalTypeAliasNamed(name)) return none;
         Ast.ClassDecl declaredClass = findClass(name);
         if (declaredClass != null && java.util.Set.of(
-                "ActorRef", "Future", "Channel", "SharedMutex",
+                "ActorRef", "Future", "Channel", "SharedMutex", "ShardedCounter",
                 "Option", "Result", "IteratorResult",
                 "Array", "List", "Vector", "Slice",
                 "FixedArray", "FixedList",
@@ -7582,6 +7582,11 @@ public final class OwnershipChecker {
             return payload.send()
                     ? new AutoTraitRules.Capabilities(true, true, true)
                     : none;
+        }
+
+        if (name.equals("ShardedCounter")) {
+            return isShardedCounterType(type)
+                    ? new AutoTraitRules.Capabilities(true, true, false) : none;
         }
 
         // The builtin Mutex is confined to its creating domain, so a task can never
@@ -8434,6 +8439,7 @@ public final class OwnershipChecker {
                     "SelectCase","SelectSet","OptionUnwrapError"
                     -> type.arguments().isEmpty();
             case "SharedMutex", "Channel" -> type.arguments().size() == 1;
+            case "ShardedCounter" -> isShardedCounterType(type);
             case "ActorRef" -> isVerifiedActorReference(type);
             case "Option" -> CoreTypeRegistry.coreSumCarrier("Option", type.arguments().size())
                     && isCopyType(type.arguments().getFirst());
@@ -8442,6 +8448,13 @@ public final class OwnershipChecker {
                     && isCopyType(type.arguments().get(1));
             default -> false;
         };
+    }
+
+    private static boolean isShardedCounterType(Ast.TypeRef type) {
+        if (type.inferArguments() || type.arguments().size() != 1) return false;
+        Ast.TypeRef element = type.arguments().getFirst();
+        return !element.inferArguments() && element.arguments().isEmpty()
+                && (element.name().equals("int") || element.name().equals("float"));
     }
 
     private boolean isScopedMutexReceiver(VarState state) {

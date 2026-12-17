@@ -5970,7 +5970,7 @@ public final class Parser {
         }
         if (match(CARET)) { // canonical `^ value;` early return (^ is never statement-initial XOR)
             Ast.Expr value = match(VOID) || check(SEMICOLON) || isSafeStatementBoundary()
-                    ? null : parseExpression();
+                    ? null : parseBareInvocationRoot(false);
             consumeExpressionStatementTerminator(value, "caret return requires ';'");
             return new Ast.ReturnStmt(value);
         }
@@ -6202,7 +6202,7 @@ public final class Parser {
             return parseDestructure(Ast.DestructureKind.OBJECT, null, false);
         }
         if (canonicalAttoSource && match(CARET)) {
-            Ast.Expr value = match(VOID) || check(SEMICOLON) || isSafeStatementBoundary() ? null : parseExpression();
+            Ast.Expr value = match(VOID) || check(SEMICOLON) || isSafeStatementBoundary() ? null : parseBareInvocationRoot(false);
             consumeExpressionStatementTerminator(value, "return statement should end with ';'");
             return new Ast.ReturnStmt(value);
         }
@@ -6214,7 +6214,7 @@ public final class Parser {
                 advance();
                 return parseMaybe(true);
             }
-            Ast.Expr value = (canonicalAttoSource && match(VOID)) || check(SEMICOLON) || isSafeStatementBoundary() ? null : parseExpression();
+            Ast.Expr value = (canonicalAttoSource && match(VOID)) || check(SEMICOLON) || isSafeStatementBoundary() ? null : parseBareInvocationRoot(false);
             consumeExpressionStatementTerminator(value, "return statement should end with ';'");
             return new Ast.ReturnStmt(value);
         }
@@ -6438,7 +6438,7 @@ public final class Parser {
             return parseFor(asyncIteration);
         }
 
-        Ast.Expr expression = parseExpression();
+        Ast.Expr expression = parseBareInvocationRoot(false);
         if (checkIoReadBinder()) return parseSourceFirstChannelRead(expression);
         if (expression instanceof Ast.BinaryExpr write && write.operator().equals("<<")) {
             // `sink << value;` is exactly `writech sink, value;`. A chained or
@@ -7204,7 +7204,7 @@ public final class Parser {
         String name = consume(IDENT,
                 "expected binding name after immutable-default local type").lexeme();
         consume(EQUAL, "immutable-default local binding requires initializer");
-        Ast.Expr initializer = parseExpression();
+        Ast.Expr initializer = parseBareInvocationRoot(false);
         consumeExpressionStatementTerminator(
                 initializer, "immutable-default binding should end with ';'");
         return new Ast.BindingStmt(
@@ -7271,7 +7271,7 @@ public final class Parser {
             return parseAnonymousRecord(true);
         }
         int start = current;
-        Ast.Expr expression = parseExpression();
+        Ast.Expr expression = parseBareInvocationRoot(false);
         if (canonicalAttoSource && type != null && type.isTupleType()
                 && type.arguments().size() == 1 && !type.inferArguments()
                 && expression instanceof Ast.LiteralExpr
@@ -11391,6 +11391,67 @@ public final class Parser {
         return null;
     }
 
+    // Shared ordinary invocation path. Bare syntax must not bypass actor
+    // factory denial, prelude product lowering or direct-call provenance.
+    private Ast.Expr parseOrdinaryCall(Ast.Expr callee, Token.Type terminator, Token callSite) {
+        rejectUnsupportedActorFactory(callee);
+        if (callee instanceof Ast.NameExpr sleeperName && (sleeperName.name().equals("sleeper")
+                && !declaredRootCallable("sleeper") || isStdImport(sleeperName.name(), "std.time.sleep"))) {
+            return new Ast.CallExpr(new Ast.MemberExpr(new Ast.NameExpr("process"), "sleep_async"),
+                    parseCallArgumentsUntil(terminator));
+        }
+        if (callee instanceof Ast.NameExpr name) {
+            directCallSites.add(java.util.Map.entry(name.name(), callSite));
+            if (PRELUDE_PRODUCTS.containsKey(name.name())) {
+                List<Ast.Expr> arguments = parseCallArgumentsUntil(terminator);
+                usedPreludeProducts.add(name.name());
+                return new Ast.NewExpr(new Ast.TypeRef(name.name(), List.of(),
+                        !name.name().equals("Error")), arguments);
+            }
+        }
+        return new Ast.CallExpr(callee, parseCallArgumentsUntil(terminator));
+    }
+
+    // Bounded literal-led direct and one-member invocation in explicit
+    // statement/group roots. Leave identifier-led, generic and signed-first
+    // ambiguities to the existing expression grammar until qualified.
+    private Ast.Expr parseBareInvocationRoot(boolean grouped) {
+        if (!canonicalAttoSource || (commaBodyMode && !grouped)
+                || peek().type() != IDENT) return parseExpression();
+        int root = current;
+        int last = root;
+        if (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
+                && tokens.get(root + 2).type() == IDENT) last = root + 2;
+        if (last + 1 >= tokens.size()) return parseExpression();
+        Token head = tokens.get(last);
+        Token first = tokens.get(last + 1);
+        if (!java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
+                || (first.line() == head.line()
+                    && first.column() <= head.column() + head.lexeme().length())) return parseExpression();
+        Ast.Expr callee = parsePostfix();
+        if (current != last + 1 || !(callee instanceof Ast.NameExpr || callee instanceof Ast.MemberExpr))
+            throw error(peek(), "E_BARE_CALL_CALLEE: unsupported unparenthesized callee");
+        Token.Type terminator = grouped ? RPAREN : SEMICOLON;
+        int argStart = current;
+        Ast.Expr result = parseOrdinaryCall(callee, terminator, head);
+        int depth = 0;
+        for (int i = argStart; i < current; i++) {
+            Token t = tokens.get(i);
+            switch (t.type()) {
+                case LPAREN, LBRACKET, LBRACE -> depth++;
+                case RPAREN, RBRACKET, RBRACE -> depth--;
+                case PIPE_FORWARD, PIPE_REVERSE -> {
+                    if (depth == 0) throw error(t, "group a pipeline argument or the whole bare call");
+                }
+                default -> {}
+            }
+        }
+        if (!check(terminator))
+            throw error(peek(), grouped ? "grouped bare call requires ')'"
+                    : "E_BARE_CALL_TERMINATOR: unparenthesized invocation requires explicit ';'");
+        return result;
+    }
+
     /** Preserve postfix member/index behavior for typed aggregate literals. */
     private Ast.Expr parsePostfixSuffix(Ast.Expr expr) {
         while (true) {
@@ -11443,32 +11504,8 @@ public final class Parser {
                 advance(); // '('
                 expr = parseCanonicalOf(canonicalOfFactory(expr));
             } else if (match(LPAREN)) {
-                rejectUnsupportedActorFactory(expr);
-                if (expr instanceof Ast.NameExpr sleeperName && (sleeperName.name().equals("sleeper")
-                        && !declaredRootCallable("sleeper") || isStdImport(sleeperName.name(), "std.time.sleep"))) {
-                    // `sleeper(d)`: the non-blocking timer process.sleep_async(d)
-                    // (a Future<void>; only awaitable from a suspending scope).
-                    List<Ast.Expr> delay = parseCallArgumentsUntil(RPAREN);
-                    consume(RPAREN, "expected ')' after sleeper duration");
-                    expr = new Ast.CallExpr(new Ast.MemberExpr(new Ast.NameExpr("process"), "sleep_async"), delay);
-                    continue;
-                }
-                if (expr instanceof Ast.NameExpr calleeName) {
-                    directCallSites.add(java.util.Map.entry(calleeName.name(), previous()));
-                    if (PRELUDE_PRODUCTS.containsKey(calleeName.name())) {
-                        // Canonical `Pair(a, b)` / `Entry(k, v)` construct the
-                        // prelude product with inferred type arguments.
-                        List<Ast.Expr> productArgs = parseCallArgumentsUntil(RPAREN);
-                        consume(RPAREN, "expected ')' after arguments");
-                        usedPreludeProducts.add(calleeName.name());
-                        expr = new Ast.NewExpr(new Ast.TypeRef(calleeName.name(), List.of(),
-                                !calleeName.name().equals("Error")), productArgs);
-                        continue;
-                    }
-                }
-                List<Ast.Expr> args = parseCallArgumentsUntil(RPAREN);
+                expr = parseOrdinaryCall(expr, RPAREN, previous());
                 consume(RPAREN, "expected ')' after arguments");
-                expr = new Ast.CallExpr(expr, args);
             } else if (match(DOT, DOUBLE_COLON)) {
                 Token.Type qualifier = previous().type();
                 String member = consumeMemberName();
@@ -12034,7 +12071,7 @@ public final class Parser {
                 }
                 if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
             }
-            Ast.Expr first = parseExpression();
+            Ast.Expr first = parseBareInvocationRoot(true);
             if (match(COMMA)) {
                 List<Ast.Expr> items = new ArrayList<>();
                 items.add(first);
@@ -12839,13 +12876,13 @@ public final class Parser {
                 if (!seenLabels.add(name)) {
                     throw error(previous(), "duplicate named argument '" + name + "'");
                 }
-                args.add(new Ast.NamedArgExpr(name, parseCallArgumentValue(true)));
+                args.add(new Ast.NamedArgExpr(name, parseCallArgumentValue(true, terminator)));
                 continue;
             }
             if (namedStarted) {
                 throw error(peek(), "positional arguments cannot follow named arguments");
             }
-            args.add(parseCallArgumentValue(false));
+            args.add(parseCallArgumentValue(false, terminator));
         } while (match(COMMA));
         return List.copyOf(args);
     }
@@ -12853,13 +12890,13 @@ public final class Parser {
     // Call-only sugar for an explicit exclusive request on a named owner.
     // Reuse the existing checked mutable-borrow AST; do not grant authority
     // in the parser or extend general unary/aggregate expression syntax.
-    private Ast.Expr parseCallArgumentValue(boolean named) {
+    private Ast.Expr parseCallArgumentValue(boolean named, Token.Type terminator) {
         // The explicit compatibility alias mut borrow! is already checked
         // by the unary ownership path. Do not consume it as bare mut sugar.
         if (check(MUT) && hasBangOwnershipAlias()) return parseExpression();
         if (match(MUT)) {
             Token owner = consume(IDENT, "expected named owner after mutable call argument");
-            if (!check(COMMA) && !check(RPAREN)) {
+            if (!check(COMMA) && !check(terminator)) {
                 throw error(peek(), "mutable call argument requires a named owner");
             }
             return new Ast.UnaryExpr("&mut", new Ast.NameExpr(owner.lexeme()));

@@ -27,6 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters tests/ssa_leaf_jvm_reference.py)" = db9962acb80a1bda2f8f831ac3acc99b30cbc319
           javac -version
           java -version

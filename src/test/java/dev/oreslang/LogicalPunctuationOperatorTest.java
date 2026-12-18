@@ -63,7 +63,13 @@ final class LogicalPunctuationOperatorTest {
                     (1 ^^ 0) == 1 &&
                     (1 ^^ 1) == 0 &&
                     (1 ^^ 1 ^^ 1) == 1 &&
-                    ((false || true) && ((1 ^^ 0) == 1)) == true);
+                    ((false || true) && ((1 ^^ 0) == 1)) == true &&
+                    Xor(false, false) == false &&
+                    Xor(false, true) == true &&
+                    Xor(true, false) == true &&
+                    Xor(true, true) == false &&
+                    (12 ^^ 10) == 6 &&
+                    (-1 ^^ 0) == -1);
                   return;
                 }
                 """));
@@ -71,13 +77,25 @@ final class LogicalPunctuationOperatorTest {
 
     @Test
     void parserEncodesPrecedenceAndAssociativityWithoutWordAliases() {
-        var tree = new Parser(new Lexer("a | b ^^ c & d").scan()).parseExpression();
+        // Spec ch. 16: || < && < | < ^^ < & < equality.
+        var tree = new Parser(new Lexer("a || b && c ^^ d & e").scan()).parseExpression();
         var disjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, tree);
-        assertEquals("|", disjunction.operator());
-        var exclusive = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, disjunction.right());
+        assertEquals("||", disjunction.operator());
+        var conjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, disjunction.right());
+        assertEquals("&&", conjunction.operator());
+        var exclusive = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, conjunction.right());
         assertEquals("^^", exclusive.operator());
         assertEquals("&", assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class,
                 exclusive.right()).operator());
+
+        // Bitwise-only precedence: | < ^^ < &.
+        var bitTree = new Parser(new Lexer("a | b ^^ c & d").scan()).parseExpression();
+        var bitDisjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, bitTree);
+        assertEquals("|", bitDisjunction.operator());
+        var bitExclusive = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, bitDisjunction.right());
+        assertEquals("^^", bitExclusive.operator());
+        assertEquals("&", assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class,
+                bitExclusive.right()).operator());
 
         var chain = new Parser(new Lexer("a ^^ b ^^ c").scan()).parseExpression();
         var outer = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, chain);
@@ -114,7 +132,9 @@ final class LogicalPunctuationOperatorTest {
         for (String expression : List.of(
                 "1 && true", "false || 1", "true ^^ 1",
                 "true | false", "true & false",
-                "true | true ^^ false", "true ^^ false")) {
+                "true | true ^^ false",
+                // Boolean ^^ is rejected: Boolean XOR is Xor(bool, bool).
+                "true ^^ false", "false ^^ false")) {
             assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(
                             "fnc invalid(): bool { return " + expression + "; }")), expression);

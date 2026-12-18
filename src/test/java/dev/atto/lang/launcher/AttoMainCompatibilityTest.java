@@ -50,6 +50,10 @@ class AttoMainCompatibilityTest {
                 List.of("--venv-compiler-facts-v1"),
                 List.of("--venv-compiler-facts-v1", "extra"),
                 List.of("--build-info"),
+                List.of("--help"),
+                List.of("-h"),
+                List.of("--version"),
+                List.of("-V"),
                 List.of("--unknown-at-to-launcher-option"),
                 List.of("--check", source.toString()),
                 List.of("--check", malformed.toString()),
@@ -63,6 +67,10 @@ class AttoMainCompatibilityTest {
             assertArrayEquals(legacy.stderr(), canonical.stderr(), args.toString());
             if (args.equals(List.of("--venv-compiler-facts-v1"))
                     || args.equals(List.of("--build-info"))
+                    || args.equals(List.of("--help"))
+                    || args.equals(List.of("-h"))
+                    || args.equals(List.of("--version"))
+                    || args.equals(List.of("-V"))
                     || args.equals(List.of("--check", source.toString()))) {
                 assertEquals(0, canonical.status(), args.toString());
             } else {

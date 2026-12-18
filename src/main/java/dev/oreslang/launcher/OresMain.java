@@ -71,6 +71,23 @@ public final class OresMain {
         }
     }
 
+    static String implementationVersion() {
+        String version = OresMain.class.getPackage().getImplementationVersion();
+        if (version == null) {
+            try (var in = OresMain.class.getResourceAsStream("/dev/oreslang/version.properties")) {
+                if (in != null) {
+                    var props = new java.util.Properties();
+                    props.load(in);
+                    version = props.getProperty("version");
+                }
+            } catch (Exception ignored) { }
+        }
+        if (version == null || version.contains("${")
+                || !version.matches("[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}"))
+            version = "unverified";
+        return version;
+    }
+
     static String buildInfoJson() {
         return "{\"build_mode\":\"" + NativeBuildMode.kind().name().toLowerCase(Locale.ROOT)
                 + "\",\"default_execution_mode\":\"" + NativeBuildMode.defaultExecutionMode()
@@ -97,9 +114,7 @@ public final class OresMain {
             String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
             String os = osName.equals("linux") ? "linux" : osName.startsWith("windows") ? "windows" :
                     osName.equals("mac os x") ? "macos" : "unknown";
-            String version = OresMain.class.getPackage().getImplementationVersion();
-            if (version == null || !version.matches("[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}"))
-                version = "unverified";
+            String version = implementationVersion();
             String report = "atto-compiler-facts-v1\nbackend=java\nversion=" + version
                     + "\ncompiler_host_arch=" + arch + "\ncompiler_host_os=" + os
                     + "\noutput_family=java-truffle-host\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n";
@@ -195,6 +210,14 @@ public final class OresMain {
         }
         if (args.length == 1 && args[0].equals("--build-info")) {
             System.out.println(buildInfoJson());
+            return 0;
+        }
+        if (args.length == 1 && (args[0].equals("--help") || args[0].equals("-h"))) {
+            printUsage(System.out);
+            return 0;
+        }
+        if (args.length == 1 && (args[0].equals("--version") || args[0].equals("-V"))) {
+            System.out.println("atto " + implementationVersion() + " (java backend)");
             return 0;
         }
         String perfEnv = System.getenv("ORES_CORE_PERF");
@@ -623,8 +646,10 @@ public final class OresMain {
         throw new UsageException(flag + " must be an integer in [1," + max + "]: " + raw);
     }
 
-    private static void printUsage() {
-        System.err.println(
+    private static void printUsage() { printUsage(System.err); }
+
+    private static void printUsage(java.io.PrintStream out) {
+        out.println(
                 "usage: oreslang-compiler [--check|--analyze|--build-analysis] "
                         + "[--control-workers=N] [--actor-carriers-max=N|auto] "
                         + "[--permission-check=runtime|compile] [--allow-all] "
